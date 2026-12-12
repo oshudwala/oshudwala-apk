@@ -1,5 +1,6 @@
 import { Platform, Share } from 'react-native';
 import { File, Paths } from 'expo-file-system';
+import { StorageAccessFramework } from 'expo-file-system/legacy';
 import apiClient from './client';
 
 export const getLocalDateIso = (d = new Date()) => {
@@ -83,7 +84,9 @@ const normalizeDoctorAssignment = (entry, fallbackPharmacyName = '') => {
       ? Math.round(Number(pd.consultationFeePaise) / 100)
       : doc?.consultationFeePaise != null
       ? Math.round(Number(doc.consultationFeePaise) / 100)
-      : Number(entry?.consultationFee || 0);
+      : entry?.consultationFee != null
+      ? Number(entry.consultationFee)
+      : 0;
 
   const rawSchedules = Array.isArray(entry?.schedules)
     ? entry.schedules
@@ -106,14 +109,14 @@ const normalizeDoctorAssignment = (entry, fallbackPharmacyName = '') => {
     specializationIds: specIds,
     qualifications: doc?.qualifications || '',
     registrationNumber: doc?.registrationNumber || '',
-    experienceYears: Number(doc?.experienceYears || 0),
+    experienceYears: doc?.experienceYears != null ? Number(doc.experienceYears) : null,
     consultationFee: feeRupees,
     fee: feeRupees,
     isActive: pd?.isActive !== false && entry?.isActive !== false,
     status: pd?.isActive === false || entry?.isActive === false ? 'INACTIVE' : doc?.dutyStatus || 'AVAILABLE',
     phone: doc?.user?.phone || doc?.phone || '',
     email: doc?.user?.email || doc?.email || '',
-    imageUrl: doc?.user?.avatarUrl || doc?.avatarUrl || '',
+    imageUrl: doc?.imageUrl || doc?.photoUrl || doc?.user?.avatarUrl || doc?.avatarUrl || '',
     schedules: rawSchedules.map(formatScheduleRow),
   };
 };
@@ -169,6 +172,39 @@ const normalizeAppointment = (a, docInfo = null) => {
         : docInfo?.fee || 0,
     createdAt: a.createdAt || new Date().toISOString(),
   };
+};
+
+// Lightweight short-lived cache to avoid redundant roundtrips across tabs
+const CACHE_TTL_MS = 25000;
+const _cache = {
+  clinic: null,
+  clinicAt: 0,
+  clinicPromise: null,
+  doctors: null,
+  doctorsAt: 0,
+  doctorsKey: '',
+  doctorsPromise: null,
+  globalDoctors: null,
+  globalDoctorsAt: 0,
+  specializations: null,
+  specializationsAt: 0,
+  apptsByDate: {},
+};
+
+export const invalidateClinicCache = () => {
+  _cache.doctors = null;
+  _cache.doctorsAt = 0;
+  _cache.globalDoctors = null;
+  _cache.globalDoctorsAt = 0;
+  _cache.apptsByDate = {};
+};
+
+export const clearAllClinicCache = () => {
+  _cache.clinic = null;
+  _cache.clinicAt = 0;
+  _cache.specializations = null;
+  _cache.specializationsAt = 0;
+  invalidateClinicCache();
 };
 
 export const buildTokenSlipHtml = ({
@@ -249,46 +285,80 @@ export const shareOrPrintTokenSlip = async (slipData) => {
 
   const fileName = `token-${slipData.tokenNumber || 'opd'}-${Date.now()}.html`;
   const file = new File(Paths.cache, fileName);
+  file.create({ overwrite: true });
+  file.write(html);
+
   try {
-    file.write(html);
+    await File.preview(file, {
+      title: `OPD Token #${slipData.tokenNumber ?? ''}`,
+      mimeType: 'text/html',
+    });
+    return { ok: true, uri: file.uri };
   } catch {
-    // fallback to plain share text
+    const summary = [
+      `OshudWala OPD Token Slip`,
+      `Clinic: ${slipData.clinicName || 'Partner Clinic'}`,
+      `Token: #${slipData.tokenNumber ?? '—'} (${slipData.status || 'BOOKED'})`,
+      `Patient: ${slipData.patientName}${slipData.patientPhone ? ` (${slipData.patientPhone})` : ''}`,
+      `Doctor: Dr. ${String(slipData.doctorName || '').replace(/^Dr\.?\s*/i, '')}`,
+      `Date: ${slipData.date}${slipData.timeSlot ? ` | ${slipData.timeSlot}` : ''}`,
+      slipData.fee ? `Fee: ₹${slipData.fee}` : null,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    await Share.share({
+      title: `OPD Token #${slipData.tokenNumber ?? ''}`,
+      message: summary,
+      url: file.uri,
+    });
+    return { ok: true, uri: file.uri };
   }
-
-  const summary = [
-    `OshudWala OPD Token Slip`,
-    `Clinic: ${slipData.clinicName || 'Partner Clinic'}`,
-    `Token: #${slipData.tokenNumber ?? '—'} (${slipData.status || 'BOOKED'})`,
-    `Patient: ${slipData.patientName}${slipData.patientPhone ? ` (${slipData.patientPhone})` : ''}`,
-    `Doctor: Dr. ${String(slipData.doctorName || '').replace(/^Dr\.?\s*/i, '')}`,
-    `Date: ${slipData.date}${slipData.timeSlot ? ` | ${slipData.timeSlot}` : ''}`,
-    slipData.fee ? `Fee: ₹${slipData.fee}` : null,
-  ]
-    .filter(Boolean)
-    .join('\n');
-
-  await Share.share({
-    title: `OPD Token #${slipData.tokenNumber ?? ''}`,
-    message: summary,
-    ...(file?.uri ? { url: file.uri } : {}),
-  });
-  return { ok: true, uri: file?.uri };
 };
 
 export const clinicWorkspaceApi = {
-  async getMyClinic() {
-    const res = await apiClient.get('/pharmacies/my');
-    const raw = res.data?.data ?? res.data;
-    const entry = Array.isArray(raw) ? raw[0] : Array.isArray(raw?.pharmacies) ? raw.pharmacies[0] : raw;
-    if (!entry) return null;
-    if (entry.pharmacy && typeof entry.pharmacy === 'object') {
-      return {
-        ...entry.pharmacy,
-        staffRole: entry.role || entry.staffRole || null,
-        assignedPharmacyDoctorId: entry.licenseNo || entry.assignedPharmacyDoctorId || null,
-      };
+  getCachedSnapshot(date = getTodayIso()) {
+    return {
+      clinic: _cache.clinic,
+      doctors: _cache.doctors || [],
+      appointments: _cache.apptsByDate[date]?.items || [],
+      globalDoctors: _cache.globalDoctors || [],
+      specializations: _cache.specializations || [],
+    };
+  },
+
+  async getMyClinic(forceRefresh = false) {
+    if (!forceRefresh && _cache.clinic && Date.now() - _cache.clinicAt < CACHE_TTL_MS * 2) {
+      return _cache.clinic;
     }
-    return entry;
+    if (_cache.clinicPromise) return _cache.clinicPromise;
+
+    _cache.clinicPromise = (async () => {
+      const res = await apiClient.get('/pharmacies/my');
+      const raw = res.data?.data ?? res.data;
+      const entry = Array.isArray(raw)
+        ? raw[0]
+        : Array.isArray(raw?.pharmacies)
+        ? raw.pharmacies[0]
+        : raw;
+      if (!entry) return null;
+      const normalized =
+        entry.pharmacy && typeof entry.pharmacy === 'object'
+          ? {
+              ...entry.pharmacy,
+              staffRole: entry.role || entry.staffRole || null,
+              assignedPharmacyDoctorId:
+                entry.licenseNo || entry.assignedPharmacyDoctorId || null,
+            }
+          : entry;
+      _cache.clinic = normalized;
+      _cache.clinicAt = Date.now();
+      return normalized;
+    })().finally(() => {
+      _cache.clinicPromise = null;
+    });
+
+    return _cache.clinicPromise;
   },
 
   async getClinicDetail(pharmacyId) {
@@ -299,16 +369,32 @@ export const clinicWorkspaceApi = {
 
   async updateClinicProfile(pharmacyId, payload) {
     const res = await apiClient.put(`/pharmacies/${pharmacyId}`, payload);
+    _cache.clinic = null;
     return res.data?.data ?? res.data;
   },
 
-  async getClinicDoctors(pharmacyId, rawRole = '', includeSchedules = true) {
+  async getClinicDoctors(
+    pharmacyId,
+    rawRole = '',
+    includeSchedules = false,
+    forceRefresh = false
+  ) {
+    const cacheKey = `${pharmacyId || 'auto'}-${rawRole}-${includeSchedules ? 'sch' : 'fast'}`;
+    if (
+      !forceRefresh &&
+      _cache.doctors &&
+      _cache.doctorsKey === cacheKey &&
+      Date.now() - _cache.doctorsAt < CACHE_TTL_MS
+    ) {
+      return _cache.doctors;
+    }
+
     let list = [];
-    let resolvedPharmacyId = pharmacyId;
-    let fallbackName = '';
+    let resolvedPharmacyId = pharmacyId || _cache.clinic?.id;
+    let fallbackName = _cache.clinic?.name || '';
 
     if (!resolvedPharmacyId) {
-      const clinic = await clinicWorkspaceApi.getMyClinic().catch(() => null);
+      const clinic = await clinicWorkspaceApi.getMyClinic(forceRefresh).catch(() => null);
       resolvedPharmacyId = clinic?.id;
       fallbackName = clinic?.name || '';
     }
@@ -324,30 +410,18 @@ export const clinicWorkspaceApi = {
     }
 
     if (list.length === 0 && resolvedPharmacyId) {
-      // /pharmacies/:id returns full clinic doctors array (including schedules & inactive status)
-      let detailLoaded = false;
-      try {
-        const detail = await clinicWorkspaceApi.getClinicDetail(resolvedPharmacyId);
-        if (detail && Array.isArray(detail.doctors) && detail.doctors.length > 0) {
-          list = detail.doctors.map((e) =>
-            normalizeDoctorAssignment(e, detail.name || fallbackName)
-          );
-          detailLoaded = true;
-        }
-      } catch {}
-
-      if (!detailLoaded) {
-        const res = await apiClient.get(`/doctors/pharmacy/${resolvedPharmacyId}`);
-        const raw = res.data?.data ?? res.data ?? [];
-        const arr = Array.isArray(raw) ? raw : [];
-        list = arr.map((e) => normalizeDoctorAssignment(e, fallbackName));
-      }
+      const res = await apiClient.get(`/doctors/pharmacy/${resolvedPharmacyId}`);
+      const raw = res.data?.data ?? res.data ?? [];
+      const arr = Array.isArray(raw) ? raw : [];
+      list = arr.map((e) => normalizeDoctorAssignment(e, fallbackName));
     }
 
     if (includeSchedules && list.length > 0) {
-      const needFetch = list.some((d) => !Array.isArray(d.schedules) || d.schedules.length === 0);
+      const needFetch = list.some(
+        (d) => !Array.isArray(d.schedules) || d.schedules.length === 0
+      );
       if (needFetch) {
-        const hydrated = await Promise.all(
+        list = await Promise.all(
           list.map(async (d) => {
             if (Array.isArray(d.schedules) && d.schedules.length > 0) return d;
             const sch = await clinicWorkspaceApi
@@ -356,20 +430,25 @@ export const clinicWorkspaceApi = {
             return { ...d, schedules: sch.map(formatScheduleRow) };
           })
         );
-        return hydrated;
       }
     }
 
+    _cache.doctors = list;
+    _cache.doctorsKey = cacheKey;
+    _cache.doctorsAt = Date.now();
     return list;
   },
 
-  async getGlobalDoctors(q = '') {
+  async getGlobalDoctors(q = '', forceRefresh = false) {
+    if (!q && !forceRefresh && _cache.globalDoctors && Date.now() - _cache.globalDoctorsAt < CACHE_TTL_MS) {
+      return _cache.globalDoctors;
+    }
     const res = await apiClient.get('/doctors', {
       params: q ? { q, limit: 150 } : { limit: 150 },
     });
     const raw = res.data?.data ?? res.data ?? [];
     const arr = Array.isArray(raw) ? raw : Array.isArray(raw?.items) ? raw.items : [];
-    return arr.map((d) => {
+    const mapped = arr.map((d) => {
       const specObjs = Array.isArray(d.specializations) ? d.specializations : [];
       const specs = specObjs.map((s) => s?.specialization?.name || s?.name).filter(Boolean);
       const specIds = specObjs
@@ -383,36 +462,76 @@ export const clinicWorkspaceApi = {
         specializationIds: specIds,
         qualifications: d.qualifications || '',
         registrationNumber: d.registrationNumber || '',
-        experienceYears: Number(d.experienceYears || 0),
+        experienceYears: d.experienceYears != null ? Number(d.experienceYears) : null,
         phone: d.user?.phone || d.phone || '',
         email: d.user?.email || d.email || '',
-        imageUrl: d.user?.avatarUrl || d.avatarUrl || '',
+        imageUrl: d.imageUrl || d.photoUrl || d.user?.avatarUrl || d.avatarUrl || '',
         fee:
           d.consultationFeePaise != null
             ? Math.round(Number(d.consultationFeePaise) / 100)
-            : 500,
+            : null,
       };
     });
+
+    if (!q) {
+      _cache.globalDoctors = mapped;
+      _cache.globalDoctorsAt = Date.now();
+    }
+    return mapped;
   },
 
-  async getSpecializations() {
+  async getSpecializations(forceRefresh = false) {
+    if (!forceRefresh && _cache.specializations && Date.now() - _cache.specializationsAt < CACHE_TTL_MS * 4) {
+      return _cache.specializations;
+    }
     const res = await apiClient.get('/specializations');
     const raw = res.data?.data ?? res.data ?? [];
-    return Array.isArray(raw) ? raw : [];
+    const list = Array.isArray(raw) ? raw : [];
+    _cache.specializations = list;
+    _cache.specializationsAt = Date.now();
+    return list;
   },
 
   async createSpecialization(name) {
     const res = await apiClient.post('/specializations', { name: String(name || '').trim() });
+    _cache.specializations = null;
     return res.data?.data ?? res.data;
+  },
+
+  async uploadDoctorImage(uri, fileName) {
+    const cleanUri = String(uri || '').trim();
+    if (!cleanUri) throw new Error('Image URI is required');
+    if (cleanUri.startsWith('http://') || cleanUri.startsWith('https://')) {
+      return cleanUri;
+    }
+    const extMatch = cleanUri.match(/\.(png|jpg|jpeg|webp)$/i);
+    const ext = extMatch ? extMatch[1].toLowerCase() : 'jpg';
+    const mimeType = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+
+    const formData = new FormData();
+    formData.append('file', {
+      uri: cleanUri,
+      name: `${(fileName || `doctor-${Date.now()}`).replace(/[^a-z0-9-_]/gi, '-')}.${ext}`,
+      type: mimeType,
+    });
+    formData.append('folder', 'doctors');
+    if (fileName) formData.append('fileName', fileName);
+
+    const res = await apiClient.post('/upload', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return res.data?.data?.url ?? res.data?.url ?? '';
   },
 
   async onboardDoctor(payload) {
     const res = await apiClient.post('/doctors/onboard', payload);
+    invalidateClinicCache();
     return res.data?.data ?? res.data;
   },
 
   async updateDoctor(doctorId, payload) {
     const res = await apiClient.put(`/doctors/${doctorId}`, payload);
+    invalidateClinicCache();
     return res.data?.data ?? res.data;
   },
 
@@ -422,6 +541,7 @@ export const clinicWorkspaceApi = {
       doctorId,
       consultationFeePaise: Number(consultationFeePaise || 0),
     });
+    invalidateClinicCache();
     return res.data?.data ?? res.data;
   },
 
@@ -429,11 +549,13 @@ export const clinicWorkspaceApi = {
     const res = await apiClient.patch(`/doctors/assign/${assignmentId}/status`, {
       isActive: Boolean(isActive),
     });
+    invalidateClinicCache();
     return res.data?.data ?? res.data;
   },
 
   async removeDoctorAssignment(assignmentId) {
     const res = await apiClient.delete(`/doctors/assign/${assignmentId}`);
+    invalidateClinicCache();
     return res.data?.data ?? res.data;
   },
 
@@ -445,6 +567,7 @@ export const clinicWorkspaceApi = {
 
   async deleteSchedule(scheduleId) {
     const res = await apiClient.delete(`/schedules/${scheduleId}`);
+    invalidateClinicCache();
     return res.data?.data ?? res.data;
   },
 
@@ -463,6 +586,7 @@ export const clinicWorkspaceApi = {
       })
       .catch(() => {});
 
+    invalidateClinicCache();
     return created.data?.data ?? created.data;
   },
 
@@ -476,14 +600,37 @@ export const clinicWorkspaceApi = {
     return arr.map((a) => normalizeAppointment(a, docInfo));
   },
 
-  async getAllClinicAppointments(doctors, date = getTodayIso()) {
-    if (!Array.isArray(doctors) || doctors.length === 0) return [];
-    const lists = await Promise.all(
-      doctors.map((d) =>
-        clinicWorkspaceApi.getDoctorAppointments(d, date).catch(() => [])
-      )
-    );
-    return lists.flat().sort((a, b) => (a.tokenNumber || 999) - (b.tokenNumber || 999));
+  async getAllClinicAppointments(doctors, date = getTodayIso(), forceRefresh = false) {
+    const entry = _cache.apptsByDate[date];
+    if (!forceRefresh && entry && Date.now() - entry.at < 15000) {
+      return entry.items;
+    }
+
+    try {
+      // Single fast aggregated request instead of fanning out N per-doctor calls
+      const res = await apiClient.get('/appointments', {
+        params: { date, page: 1, limit: 150 },
+      });
+      const raw = res.data?.data ?? res.data ?? {};
+      const itemsRaw = Array.isArray(raw.items) ? raw.items : Array.isArray(raw) ? raw : [];
+      const docMap = new Map((doctors || []).map((d) => [d.pharmacyDoctorId, d]));
+      const items = itemsRaw
+        .map((item) => normalizeAppointment(item, docMap.get(item.pharmacyDoctorId)))
+        .sort((a, b) => (a.tokenNumber || 999) - (b.tokenNumber || 999));
+
+      _cache.apptsByDate[date] = { items, at: Date.now() };
+      return items;
+    } catch {
+      if (!Array.isArray(doctors) || doctors.length === 0) return [];
+      const lists = await Promise.all(
+        doctors.map((d) =>
+          clinicWorkspaceApi.getDoctorAppointments(d, date).catch(() => [])
+        )
+      );
+      const items = lists.flat().sort((a, b) => (a.tokenNumber || 999) - (b.tokenNumber || 999));
+      _cache.apptsByDate[date] = { items, at: Date.now() };
+      return items;
+    }
   },
 
   async listAllAppointments({
@@ -520,42 +667,82 @@ export const clinicWorkspaceApi = {
   },
 
   async exportAppointmentsCsv(filters = {}) {
-    const params = {};
-    if (filters.search) params.search = filters.search;
-    if (filters.date) params.date = filters.date;
-    if (filters.dateFrom) params.dateFrom = filters.dateFrom;
-    if (filters.dateTo) params.dateTo = filters.dateTo;
-    if (filters.pharmacyDoctorId) params.pharmacyDoctorId = filters.pharmacyDoctorId;
-    if (filters.status && filters.status !== 'ALL') params.status = filters.status;
+    const cleanParams = Object.fromEntries(
+      Object.entries(filters).filter(
+        ([, v]) => v !== undefined && v !== null && v !== '' && v !== 'ALL'
+      )
+    );
 
     const res = await apiClient.get('/appointments/export', {
-      params,
+      params: cleanParams,
       responseType: 'text',
+      headers: { Accept: 'text/csv, text/plain, */*' },
     });
-    const csvText = typeof res.data === 'string' ? res.data : JSON.stringify(res.data || '');
+
+    const csvText =
+      typeof res.data === 'string'
+        ? res.data
+        : res.data && typeof res.data === 'object'
+        ? JSON.stringify(res.data)
+        : String(res.data || '');
+
+    const suffix =
+      cleanParams.date ||
+      (cleanParams.dateFrom
+        ? `${cleanParams.dateFrom}_to_${cleanParams.dateTo || 'now'}`
+        : 'all');
+    const fileName = `appointments-${suffix}.csv`;
+    const rowCount = Math.max(0, csvText.trim().split('\n').length - 1);
 
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
       const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `clinic-appointments-${getTodayIso()}.csv`;
+      a.download = fileName;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
-      return { ok: true, count: csvText.split('\n').length - 1 };
+      return { ok: true, mode: 'web-download', fileName, rowCount };
     }
 
-    const fileName = `clinic-appointments-${getTodayIso()}-${Date.now()}.csv`;
-    const file = new File(Paths.cache, fileName);
-    file.write(csvText);
-    await Share.share({
-      title: 'Clinic Appointments CSV',
-      message: csvText.slice(0, 1200),
-      ...(file?.uri ? { url: file.uri } : {}),
-    });
-    return { ok: true, uri: file?.uri };
+    // On Android, prompt StorageAccessFramework so user can save the real .csv into Downloads
+    if (Platform.OS === 'android' && StorageAccessFramework?.requestDirectoryPermissionsAsync) {
+      try {
+        const perm = await StorageAccessFramework.requestDirectoryPermissionsAsync();
+        if (perm?.granted && perm.directoryUri) {
+          const destUri = await StorageAccessFramework.createFileAsync(
+            perm.directoryUri,
+            fileName,
+            'text/csv'
+          );
+          await StorageAccessFramework.writeAsStringAsync(destUri, csvText);
+          return { ok: true, mode: 'saved-folder', uri: destUri, fileName, rowCount };
+        }
+      } catch {
+        // Fall through to File.preview / Share sheet
+      }
+    }
+
+    const csvFile = new File(Paths.cache, fileName);
+    csvFile.create({ overwrite: true });
+    csvFile.write(csvText);
+
+    try {
+      await File.preview(csvFile, {
+        title: `Clinic Appointments (${fileName})`,
+        mimeType: 'text/csv',
+      });
+      return { ok: true, mode: 'preview', uri: csvFile.uri, fileName, rowCount };
+    } catch {
+      await Share.share({
+        title: fileName,
+        url: csvFile.uri,
+        message: csvText,
+      });
+      return { ok: true, mode: 'share', uri: csvFile.uri, fileName, rowCount };
+    }
   },
 
   async walkInLookup(phone) {
@@ -574,6 +761,7 @@ export const clinicWorkspaceApi = {
 
   async bookWalkInAppointment(payload) {
     const res = await apiClient.post('/appointments/walk-in/book', payload);
+    invalidateClinicCache();
     const raw = res.data?.data ?? res.data;
     return raw ? normalizeAppointment(raw) : raw;
   },
@@ -582,6 +770,7 @@ export const clinicWorkspaceApi = {
     const res = await apiClient.post(`/appointments/queue/${pharmacyDoctorId}/start`, {
       date,
     });
+    _cache.apptsByDate = {};
     return res.data?.data ?? res.data;
   },
 
@@ -605,6 +794,7 @@ export const clinicWorkspaceApi = {
       status,
       ...(doctorNotes ? { doctorNotes } : {}),
     });
+    _cache.apptsByDate = {};
     return res.data?.data ?? res.data;
   },
 
@@ -612,6 +802,7 @@ export const clinicWorkspaceApi = {
     const res = await apiClient.patch(`/appointments/${appointmentId}/cancel`, {
       ...(cancelReason ? { cancelReason } : {}),
     });
+    _cache.apptsByDate = {};
     return res.data?.data ?? res.data;
   },
 

@@ -122,13 +122,6 @@ export default function RiderEarningsScreen() {
               <ArrowUpRight size={16} color="#FFFFFF" />
               <Text style={styles.withdrawActionText}>Request Payout</Text>
             </TouchableOpacity>
-
-            <TouchableOpacity
-              onPress={() => router.push('/(rider)/delivery-history')}
-              style={styles.historyActionBtn}
-            >
-              <Text style={styles.historyActionText}>Trip History</Text>
-            </TouchableOpacity>
           </View>
         </View>
 

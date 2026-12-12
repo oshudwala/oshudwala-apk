@@ -29,6 +29,7 @@ import {
 } from 'lucide-react-native';
 import colors from '../../src/theme/colors';
 import useAuthStore from '../../src/store/useAuthStore';
+import { resetStackAndNavigate } from '../../src/utils/roleSecurity';
 
 export default function RegisterScreen() {
   const router = useRouter();
@@ -142,7 +143,7 @@ export default function RegisterScreen() {
           otp: cleanOtp,
         });
       }
-      router.replace('/(patient)/home');
+      resetStackAndNavigate(router, '/(patient)/home');
     } catch (err) {
       const msg = err.message || 'Invalid or expired OTP. Please verify and try again.';
       setErrorMessage(msg);
@@ -150,7 +151,7 @@ export default function RegisterScreen() {
   };
 
   const handleSkipToHome = () => {
-    router.replace('/(patient)/home');
+    resetStackAndNavigate(router, '/(patient)/home');
   };
 
   return (

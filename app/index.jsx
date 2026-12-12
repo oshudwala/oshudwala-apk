@@ -15,6 +15,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { ArrowRight, Sparkles, ShieldCheck } from 'lucide-react-native';
 import useAuthStore from '../src/store/useAuthStore';
 import { getRoleDefaultRoute } from '../src/constants/roles';
+import { resetStackAndNavigate } from '../src/utils/roleSecurity';
 
 const { width, height } = Dimensions.get('window');
 
@@ -37,14 +38,14 @@ export default function AppOpenInterface() {
     try {
       const authState = useAuthStore.getState();
       if (authState.isAuthenticated && authState.user) {
-        router.replace(getRoleDefaultRoute(authState.user.role));
+        resetStackAndNavigate(router, getRoleDefaultRoute(authState.user.role));
         return;
       }
       // Not logged in -> redirect to login page
-      router.replace('/(auth)/login');
+      resetStackAndNavigate(router, '/(auth)/login');
     } catch {
       try {
-        router.replace('/(auth)/login');
+        resetStackAndNavigate(router, '/(auth)/login');
       } catch (err) {
         console.warn('Navigation error:', err);
       }
@@ -56,7 +57,7 @@ export default function AppOpenInterface() {
     if (hasNavigated.current) return;
     hasNavigated.current = true;
     try {
-      router.replace('/(patient)/home');
+      resetStackAndNavigate(router, '/(patient)/home');
     } catch {
       try {
         router.push('/(patient)/home');

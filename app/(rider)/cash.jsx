@@ -124,14 +124,6 @@ export default function RiderCashScreen() {
             onChangeText={setDepositAmount}
           />
 
-          <Text style={styles.fieldLabel}>Remittance Hub / Reference</Text>
-          <TextInput
-            style={styles.textInput}
-            value={referenceNote}
-            onChangeText={setReferenceNote}
-            placeholder="Central Hub Cash Depot"
-          />
-
           <TouchableOpacity
             onPress={handleRemit}
             disabled={submitting || cashInHand <= 0}
@@ -166,31 +158,6 @@ export default function RiderCashScreen() {
                 <View style={{ alignItems: 'flex-end', gap: 4 }}>
                   <Text style={styles.rowAmt}>₹{Number(c.amount || 0).toFixed(2)}</Text>
                   <StatusBadge status={c.status || 'COLLECTED'} />
-                </View>
-              </View>
-            ))
-          )}
-        </View>
-
-        {/* Deposit Slips List */}
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Deposit History ({deposits.length})</Text>
-          {deposits.length === 0 ? (
-            <Text style={styles.emptyText}>No remittance deposits submitted yet.</Text>
-          ) : (
-            deposits.map((d) => (
-              <View key={d.id} style={styles.listRow}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.rowTitle}>{d.referenceNo || d.method || 'Cash Deposit'}</Text>
-                  <Text style={styles.rowSub}>
-                    {d.submittedAt ? new Date(d.submittedAt).toLocaleDateString('en-IN') : ''}
-                  </Text>
-                </View>
-                <View style={{ alignItems: 'flex-end', gap: 4 }}>
-                  <Text style={styles.rowAmt}>
-                    ₹{Number(d.amount || (d.amountPaise ? d.amountPaise / 100 : 0)).toFixed(2)}
-                  </Text>
-                  <StatusBadge status={d.status} />
                 </View>
               </View>
             ))

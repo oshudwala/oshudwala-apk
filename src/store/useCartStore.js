@@ -188,6 +188,16 @@ export const useCartStore = create((set, get) => ({
     }
   },
 
+  resetLocal: () => {
+    set({
+      items: [],
+      isLoading: false,
+      couponCode: '',
+      discountAmount: 0,
+      appliedCoupon: null,
+    });
+  },
+
   getTotalCount: () => {
     return get().items.reduce((sum, item) => sum + item.quantity, 0);
   },

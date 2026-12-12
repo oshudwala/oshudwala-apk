@@ -2,16 +2,17 @@ import React from 'react';
 import { Tabs } from 'expo-router';
 import { StyleSheet, Platform } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Home, Package, Coins, Wallet, User } from 'lucide-react-native';
+import { Home, Package, Coins, Wallet } from 'lucide-react-native';
 import colors from '../../src/theme/colors';
 
 export default function RiderLayout() {
   const insets = useSafeAreaInsets();
-  const bottomPadding = Math.max(insets.bottom, Platform.OS === 'ios' ? 24 : 10);
-  const tabHeight = 58 + bottomPadding;
+  const bottomPadding = Math.max(insets.bottom, Platform.OS === 'ios' ? 24 : 18);
+  const tabHeight = 60 + bottomPadding;
 
   return (
     <Tabs
+      safeAreaInsets={{ bottom: 0 }}
       screenOptions={{
         headerShown: false,
         tabBarActiveTintColor: colors.forestPrimary,
@@ -63,17 +64,8 @@ export default function RiderLayout() {
           ),
         }}
       />
-      <Tabs.Screen
-        name="profile"
-        options={{
-          title: 'Profile',
-          tabBarIcon: ({ color, focused }) => (
-            <User size={21} color={color} strokeWidth={focused ? 2.5 : 2} />
-          ),
-        }}
-      />
-
       {/* Subroutes hidden from tab bar */}
+      <Tabs.Screen name="profile" options={{ href: null }} />
       <Tabs.Screen name="navigation" options={{ href: null }} />
       <Tabs.Screen name="qr-scanner" options={{ href: null, tabBarStyle: { display: 'none' } }} />
       <Tabs.Screen name="otp-verification" options={{ href: null, tabBarStyle: { display: 'none' } }} />

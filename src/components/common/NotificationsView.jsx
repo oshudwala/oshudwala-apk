@@ -29,7 +29,7 @@ import {
 import colors from '../../theme/colors';
 import notificationApi from '../../services/api/notification.api';
 import useAuthStore from '../../store/useAuthStore';
-import { normalizeRole, getRoleDefaultRoute } from '../../constants/roles';
+import { navigateSafeBack } from '../../hooks/useRoleSecurityGuard';
 
 const getCategoryIcon = (category) => {
   switch (category) {
@@ -49,7 +49,7 @@ const getCategoryIcon = (category) => {
 export default function NotificationsView() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { user } = useAuthStore();
+  const { user, isAuthenticated } = useAuthStore();
 
   const [pushEnabled, setPushEnabled] = useState(true);
   const [isUpdating, setIsUpdating] = useState(false);
@@ -98,11 +98,7 @@ export default function NotificationsView() {
   };
 
   const handleGoBack = () => {
-    if (router.canGoBack()) {
-      router.back();
-    } else {
-      router.replace(getRoleDefaultRoute(normalizeRole(user?.role)));
-    }
+    navigateSafeBack(router, isAuthenticated, user?.role, '/inbox-notifications');
   };
 
   const handleTogglePush = async (val) => {

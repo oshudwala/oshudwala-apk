@@ -52,6 +52,10 @@ export const useRiderStore = create((set, get) => ({
       const monthCompleted = completed.filter(
         (d) => (d.deliveredAt || '').slice(0, 7) === currentMonthStr
       );
+      const totalAmountDeliveredToday = todayCompleted.reduce(
+        (sum, d) => sum + Number(d.orderAmount || 0),
+        0
+      );
 
       const walletBalance = Number(((walletRes?.balancePaise || 0) / 100).toFixed(2));
       const heldBalance = Number(((walletRes?.heldBalancePaise || 0) / 100).toFixed(2));
@@ -61,7 +65,7 @@ export const useRiderStore = create((set, get) => ({
         deliveries: deliveriesList,
         activeDelivery:
           deliveriesList.find((d) => d.deliveryStatus === 'IN_TRANSIT') ||
-          deliveriesList.find((d) => d.deliveryStatus !== 'DELIVERED') ||
+          deliveriesList.find((d) => d.deliveryStatus !== 'DELIVERED' && d.status !== 'CANCELLED') ||
           deliveriesList[0] ||
           null,
         cashSummary: cashRes,
@@ -70,6 +74,7 @@ export const useRiderStore = create((set, get) => ({
         stats: {
           todayDeliveries: todayCompleted.length,
           todayEarnings: todayCompleted.length * 30,
+          totalAmountDeliveredToday,
           monthlyDeliveries: monthCompleted.length,
           monthlyEarnings: monthCompleted.length * 30,
           walletBalance,
@@ -100,6 +105,36 @@ export const useRiderStore = create((set, get) => ({
           ? { ...state.activeDelivery, deliveryStatus: newStatus }
           : state.activeDelivery;
       return { deliveries: updatedList, activeDelivery: active };
+    });
+  },
+
+  reset: () => {
+    set({
+      isOnline: true,
+      deliveries: [],
+      activeDelivery: null,
+      cashSummary: {
+        cashInHand: 0,
+        collections: [],
+        deposits: [],
+      },
+      wallet: {
+        balancePaise: 0,
+        heldBalancePaise: 0,
+        transactions: [],
+      },
+      withdrawals: [],
+      stats: {
+        todayDeliveries: 0,
+        todayEarnings: 0,
+        monthlyDeliveries: 0,
+        monthlyEarnings: 0,
+        walletBalance: 0,
+        heldBalance: 0,
+        pendingCodCash: 0,
+        rating: 5.0,
+      },
+      isLoading: false,
     });
   },
 }));

@@ -31,6 +31,7 @@ import {
 import colors from '../../src/theme/colors';
 import useAuthStore from '../../src/store/useAuthStore';
 import { getRoleDefaultRoute } from '../../src/constants/roles';
+import { resetStackAndNavigate } from '../../src/utils/roleSecurity';
 
 export default function LoginScreen() {
   const router = useRouter();
@@ -147,7 +148,7 @@ export default function LoginScreen() {
         });
       }
       setIsRedirecting(true);
-      router.replace('/(patient)/home');
+      resetStackAndNavigate(router, '/(patient)/home');
     } catch (err) {
       setIsRedirecting(false);
       setErrorMessage(err.message || 'Invalid or expired OTP. Please verify the code and try again.');
@@ -175,7 +176,7 @@ export default function LoginScreen() {
       const res = await login({ identifier: cleanIdentifier, password });
       if (res.success || res.token || res.user) {
         setIsRedirecting(true);
-        router.replace(getRoleDefaultRoute(res.user?.role));
+        resetStackAndNavigate(router, getRoleDefaultRoute(res.user?.role));
       } else {
         setErrorMessage(res.error || 'Sign in failed. Please verify your credentials.');
       }
@@ -196,7 +197,7 @@ export default function LoginScreen() {
   const busy = isLoading || isRedirecting;
 
   const handleSkipToHome = () => {
-    router.replace('/(patient)/home');
+    resetStackAndNavigate(router, '/(patient)/home');
   };
 
   return (
@@ -508,13 +509,6 @@ export default function LoginScreen() {
           {/* ============================================================== */}
           {activeTab === 'staff' && (
             <View style={styles.formSection}>
-              <View style={styles.staffRolesStrip}>
-                {['Doctor', 'Clinic', 'Pharmacy', 'Rider', 'Admin'].map((r) => (
-                  <View key={r} style={styles.staffRoleChip}>
-                    <Text style={styles.staffRoleChipText}>{r}</Text>
-                  </View>
-                ))}
-              </View>
 
               <View style={styles.inputWrapper}>
                 <Text style={styles.inputLabel}>Staff Email or Phone</Text>

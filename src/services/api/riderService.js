@@ -164,6 +164,35 @@ export const riderService = {
     });
     return res.data?.data || res.data;
   },
+
+  async uploadProfileImage(uri, fileName) {
+    const cleanUri = String(uri || '').trim();
+    if (!cleanUri) throw new Error('Image URI is required');
+    const extMatch = cleanUri.match(/\.(png|jpg|jpeg|webp)$/i);
+    const ext = extMatch ? extMatch[1].toLowerCase() : 'jpg';
+    const mimeType = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+
+    const formData = new FormData();
+    formData.append('file', {
+      uri: cleanUri,
+      name: `${(fileName || `rider-${Date.now()}`).replace(/[^a-z0-9-_]/gi, '-')}.${ext}`,
+      type: mimeType,
+    });
+    formData.append('folder', 'rider');
+    if (fileName) formData.append('fileName', fileName);
+
+    const res = await apiClient.post('/upload', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return res.data?.data?.url ?? res.data?.url ?? '';
+  },
+
+  async cancelOrder(orderId, cancelReason) {
+    const res = await apiClient.patch(`/orders/${orderId}/cancel`, {
+      ...(cancelReason ? { cancelReason } : {}),
+    });
+    return res.data?.data || res.data;
+  },
 };
 
 export default riderService;

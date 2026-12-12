@@ -17,7 +17,6 @@ import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   Bell,
-  Globe,
   Power,
   X,
   Shield,
@@ -205,16 +204,7 @@ export const WorkspaceHeader = ({ isRider = false }) => {
             <Power size={12} color="#FFFFFF" />
             <Text style={styles.riderStatusText}>{isOnline ? 'ONLINE' : 'OFFLINE'}</Text>
           </TouchableOpacity>
-        ) : (
-          <TouchableOpacity
-            activeOpacity={0.8}
-            onPress={() => router.push('/(patient)/home')}
-            style={styles.storeBtn}
-          >
-            <Globe size={13} color={colors.forestPrimary} />
-            <Text style={styles.storeBtnText}>Store</Text>
-          </TouchableOpacity>
-        )}
+        ) : null}
 
         {normalizedRole !== ROLES.SUPER_ADMIN && (
           <AnnouncementsTriggerAndModal userRole={normalizedRole} />
@@ -379,22 +369,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-  },
-  storeBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 9,
-    paddingVertical: 6,
-    borderRadius: 999,
-    backgroundColor: '#F0F8F2',
-    borderWidth: 1,
-    borderColor: '#C6E7D4',
-  },
-  storeBtnText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: colors.forestPrimary,
   },
   iconBtn: {
     width: 34,

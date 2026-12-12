@@ -50,6 +50,8 @@ import colors from '../../theme/colors';
 import useAuthStore from '../../store/useAuthStore';
 import useLanguageStore from '../../store/useLanguageStore';
 import ROLES, { normalizeRole, getRoleDefaultRoute } from '../../constants/roles';
+import { navigateSafeBack } from '../../hooks/useRoleSecurityGuard';
+import { resetStackAndNavigate } from '../../utils/roleSecurity';
 import userApi from '../../services/api/user.api';
 import notificationApi from '../../services/api/notification.api';
 import DoctorProfileSection from '../profile/DoctorProfileSection';
@@ -186,11 +188,7 @@ export default function ProfileView({ showBackBar = true }) {
   };
 
   const handleGoBack = () => {
-    if (router.canGoBack()) {
-      router.back();
-    } else {
-      router.replace(getRoleDefaultRoute(resolvedRole));
-    }
+    navigateSafeBack(router, isAuthenticated, resolvedRole, '/account-profile');
   };
 
   const handleSaveProfile = async () => {
@@ -348,7 +346,7 @@ export default function ProfileView({ showBackBar = true }) {
         style: 'destructive',
         onPress: async () => {
           await logout();
-          router.replace('/(auth)/login');
+          resetStackAndNavigate(router, '/(auth)/login');
         },
       },
     ]);

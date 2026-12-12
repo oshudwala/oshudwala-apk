@@ -104,7 +104,17 @@ export const AssignedOrderCard = ({ delivery }) => {
         {isPendingPickup && (
           <TouchableOpacity
             activeOpacity={0.8}
-            onPress={() => handleAction('/(rider)/qr-scanner')}
+            onPress={() => {
+              setActiveDelivery(delivery);
+              router.push({
+                pathname: '/rider-pickup-qr',
+                params: {
+                  deliveryId: delivery.deliveryId || delivery.id,
+                  orderId: delivery.orderId || '',
+                  orderNumber: delivery.orderNumber || '',
+                },
+              });
+            }}
             style={[styles.btn, styles.primaryBtn]}
           >
             <QrCode size={16} color="#FFFFFF" />

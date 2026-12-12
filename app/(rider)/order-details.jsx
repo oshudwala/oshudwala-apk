@@ -76,7 +76,16 @@ export default function RiderOrderDetailsScreen() {
 
             {isPendingPickup && (
               <TouchableOpacity
-                onPress={() => router.push('/(rider)/qr-scanner')}
+                onPress={() =>
+                  router.push({
+                    pathname: '/rider-pickup-qr',
+                    params: {
+                      deliveryId: activeDelivery?.deliveryId || activeDelivery?.id || '',
+                      orderId: activeDelivery?.orderId || '',
+                      orderNumber: activeDelivery?.orderNumber || '',
+                    },
+                  })
+                }
                 style={styles.actionBtnPrimary}
               >
                 <QrCode size={14} color="#FFFFFF" />

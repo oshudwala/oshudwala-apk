@@ -7,6 +7,9 @@ import { StyleSheet, Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import useAuthStore from '../src/store/useAuthStore';
 import LocationModal from '../src/components/patient/LocationModal';
+import useRoleSecurityGuard from '../src/hooks/useRoleSecurityGuard';
+import { ROLES, normalizeRole, getRoleDefaultRoute } from '../src/constants/roles';
+import { isRouteAllowedForUser } from '../src/utils/roleSecurity';
 
 // Configure foreground notification presentation behavior safely for Expo Go and native builds
 try {
@@ -27,6 +30,8 @@ export default function RootLayout() {
   const router = useRouter();
   const initAuth = useAuthStore((state) => state.initAuth);
 
+  useRoleSecurityGuard();
+
   useEffect(() => {
     initAuth();
   }, [initAuth]);
@@ -42,12 +47,40 @@ export default function RootLayout() {
           (response) => {
             try {
               const data = response?.notification?.request?.content?.data;
-              if (data?.screen) {
+              const authState = useAuthStore.getState();
+              const activeRole = authState.isAuthenticated
+                ? normalizeRole(authState.user?.role)
+                : ROLES.PATIENT;
+
+              if (
+                data?.screen &&
+                isRouteAllowedForUser(data.screen, authState.isAuthenticated, activeRole)
+              ) {
                 router.push(data.screen);
               } else if (data?.type === 'ORDER') {
-                router.push('/(patient)/orders');
+                if (!authState.isAuthenticated || activeRole === ROLES.PATIENT) {
+                  router.push('/(patient)/orders');
+                } else if (activeRole === ROLES.PHARMACY) {
+                  router.push('/(pharmacy)/orders');
+                } else if (activeRole === ROLES.RIDER) {
+                  router.push('/(rider)/assigned-orders');
+                } else if (activeRole === ROLES.SUPER_ADMIN) {
+                  router.push('/(admin)/management?section=orders');
+                } else {
+                  router.push(getRoleDefaultRoute(activeRole));
+                }
               } else if (data?.type === 'APPOINTMENT') {
-                router.push('/(patient)/appointments');
+                if (!authState.isAuthenticated || activeRole === ROLES.PATIENT) {
+                  router.push('/(patient)/appointments');
+                } else if (activeRole === ROLES.DOCTOR) {
+                  router.push('/(doctor)/appointments');
+                } else if (activeRole === ROLES.CLINIC) {
+                  router.push('/(clinic)/appointments');
+                } else if (activeRole === ROLES.SUPER_ADMIN) {
+                  router.push('/(admin)/management');
+                } else {
+                  router.push(getRoleDefaultRoute(activeRole));
+                }
               }
             } catch (err) {
               console.warn('Notification tap navigation error:', err);
@@ -78,6 +111,7 @@ export default function RootLayout() {
           <Stack.Screen name="(pharmacy)" options={{ headerShown: false }} />
           <Stack.Screen name="(clinic)" options={{ headerShown: false }} />
           <Stack.Screen name="(rider)" options={{ headerShown: false }} />
+          <Stack.Screen name="rider-pickup-qr" options={{ headerShown: false }} />
           <Stack.Screen name="(admin)" options={{ headerShown: false }} />
           <Stack.Screen name="account-profile" options={{ headerShown: false }} />
           <Stack.Screen name="inbox-notifications" options={{ headerShown: false }} />

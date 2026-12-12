@@ -22,6 +22,7 @@ import {
   LayoutDashboard,
   ArrowRight,
   ShieldCheck,
+  Camera,
 } from 'lucide-react-native';
 import colors from '../../theme/colors';
 import useLanguageStore from '../../store/useLanguageStore';
@@ -38,17 +39,36 @@ export function ProfileHeaderCard({
   verifiedLabel,
   onEditPress,
   onLogout,
+  onAvatarPress,
+  avatarUploading = false,
 }) {
+  const AvatarWrap = onAvatarPress ? TouchableOpacity : View;
   return (
     <View style={profileStyles.headerCard}>
       <View style={profileStyles.headerTopRow}>
-        {avatarUrl ? (
-          <Image source={{ uri: avatarUrl }} style={profileStyles.avatar} />
-        ) : (
-          <View style={profileStyles.avatarFallback}>
-            <User size={28} color={colors.forestPrimary} />
-          </View>
-        )}
+        <AvatarWrap
+          activeOpacity={0.8}
+          onPress={onAvatarPress}
+          disabled={avatarUploading}
+          style={{ position: 'relative' }}
+        >
+          {avatarUrl ? (
+            <Image source={{ uri: avatarUrl }} style={profileStyles.avatar} />
+          ) : (
+            <View style={profileStyles.avatarFallback}>
+              <User size={28} color={colors.forestPrimary} />
+            </View>
+          )}
+          {onAvatarPress && (
+            <View style={profileStyles.avatarCameraBadge}>
+              {avatarUploading ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <Camera size={12} color="#FFFFFF" />
+              )}
+            </View>
+          )}
+        </AvatarWrap>
 
         <View style={{ flex: 1, gap: 3 }}>
           <View style={profileStyles.nameRoleRow}>
@@ -323,6 +343,19 @@ export const profileStyles = StyleSheet.create({
     backgroundColor: colors.mintLight,
     borderWidth: 3,
     borderColor: colors.forestPrimary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarCameraBadge: {
+    position: 'absolute',
+    right: -2,
+    bottom: -2,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: colors.forestDark,
+    borderWidth: 2,
+    borderColor: '#FFFFFF',
     alignItems: 'center',
     justifyContent: 'center',
   },

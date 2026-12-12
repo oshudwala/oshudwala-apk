@@ -7,19 +7,18 @@ import {
   TextInput,
   ActivityIndicator,
   Alert,
+  Modal,
   StyleSheet,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useRouter } from 'expo-router';
+import * as ImagePicker from 'expo-image-picker';
 import {
   Bike,
-  Coins,
   Wallet,
-  Settings,
-  Package,
-  History,
-  Edit3,
   Power,
+  X,
+  CheckCircle2,
 } from 'lucide-react-native';
 import colors from '../../theme/colors';
 import riderService from '../../services/api/riderService';
@@ -27,8 +26,6 @@ import useRiderStore from '../../store/useRiderStore';
 import {
   ProfileHeaderCard,
   OperationsConsoleBanner,
-  SettingsTabCard,
-  ProfileFooterCard,
   profileStyles,
 } from './ProfileSharedUI';
 
@@ -52,15 +49,18 @@ export default function RiderProfileSection({
   const router = useRouter();
   const { isOnline, toggleOnlineStatus } = useRiderStore();
 
-  const [activeTab, setActiveTab] = useState('courier'); // 'courier' | 'earnings' | 'settings'
+  const [activeTab, setActiveTab] = useState('courier'); // 'courier' | 'earnings'
   const [loadingStats, setLoadingStats] = useState(true);
   const [completedCount, setCompletedCount] = useState(0);
   const [cashInHand, setCashInHand] = useState(0);
   const [walletBalance, setWalletBalance] = useState(0);
 
-  // Editable Rider Form State (matching Web RiderProfilePage.jsx)
+  // Avatar & Edit Popup Modal State
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [avatarUrl, setAvatarUrl] = useState(user?.avatar || user?.avatarUrl || '');
   const [isEditing, setIsEditing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [gender, setGender] = useState('MALE');
@@ -112,16 +112,18 @@ export default function RiderProfileSection({
 
       if (user && !isEditing) {
         const pp = user.patientProfile || {};
+        const rp = user.riderProfile || {};
         const phone10 = (user.phone || '').replace(/[^0-9]/g, '').slice(-10);
+        setAvatarUrl(user.avatar || user.avatarUrl || '');
         setFullName(user.fullName || user.name || '');
         setEmail(user.email || '');
-        setGender(String(stored.gender || pp.gender || 'MALE').toUpperCase());
-        setZone(stored.zone || 'Durgapur Central Hub');
-        setAddress(stored.address || '');
-        setVehicleType(stored.vehicleType || VEHICLE_OPTIONS[0]);
-        setVehicleNumber(stored.vehicleNumber || user?.riderProfile?.vehicleNumber || '');
-        setLicenseNumber(stored.licenseNumber || user?.riderProfile?.licenseNumber || '');
-        setUpiId(stored.upiId || (phone10 ? `${phone10}@upi` : ''));
+        setGender(String(pp.gender || stored.gender || 'MALE').toUpperCase());
+        setZone(user.zone || stored.zone || 'Durgapur Central Hub');
+        setAddress(user.address || stored.address || '');
+        setVehicleType(rp.vehicleType || stored.vehicleType || VEHICLE_OPTIONS[0]);
+        setVehicleNumber(rp.vehicleNumber || stored.vehicleNumber || '');
+        setLicenseNumber(rp.licenseNumber || stored.licenseNumber || '');
+        setUpiId(user.upiId || stored.upiId || (phone10 ? `${phone10}@upi` : ''));
       }
     } finally {
       setLoadingStats(false);
@@ -132,6 +134,56 @@ export default function RiderProfileSection({
     loadRiderData();
   }, [loadRiderData, refreshSignal]);
 
+  const handleAvatarPress = async () => {
+    try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm?.granted) {
+        Alert.alert(
+          'Permission Needed',
+          'Allow photo library access to update your profile photo.'
+        );
+        return;
+      }
+
+      const picked = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.78,
+      });
+
+      if (picked?.canceled || !picked?.assets?.[0]?.uri) return;
+      const uri = picked.assets[0].uri;
+
+      setUploadingAvatar(true);
+      try {
+        const uploadedUrl = await riderService.uploadProfileImage(
+          uri,
+          `rider-${user?.id || Date.now()}`
+        );
+        if (!uploadedUrl) {
+          throw new Error('Could not obtain uploaded image URL.');
+        }
+        const res = await updateProfile({ avatarUrl: uploadedUrl });
+        if (res?.success) {
+          setAvatarUrl(uploadedUrl);
+          Alert.alert('Photo Updated', 'Your rider profile photo is now saved.');
+        } else {
+          Alert.alert('Save Failed', res?.error || 'Could not update profile photo.');
+        }
+      } catch (err) {
+        Alert.alert(
+          'Upload Failed',
+          err?.response?.data?.message || err?.message || 'Unable to upload profile photo.'
+        );
+      } finally {
+        setUploadingAvatar(false);
+      }
+    } catch (err) {
+      Alert.alert('Photo Error', err?.message || 'Unable to open gallery.');
+    }
+  };
+
   const handleSaveProfile = async () => {
     if (!fullName.trim() || fullName.trim().length < 2) {
       Alert.alert('Validation Error', 'Please enter your full name.');
@@ -140,14 +192,21 @@ export default function RiderProfileSection({
 
     setIsSaving(true);
     try {
+      const cleanVehNo = vehicleNumber.trim().toUpperCase();
+      const cleanLicNo = licenseNumber.trim().toUpperCase();
+      const cleanZone = zone.trim();
+      const cleanAddress = address.trim();
+      const cleanUpi = upiId.trim();
+      const validGender = ['MALE', 'FEMALE', 'OTHER'].includes(gender) ? gender : 'MALE';
+
       const fleetPayload = {
-        gender,
-        zone: zone.trim(),
-        address: address.trim(),
+        gender: validGender,
+        zone: cleanZone,
+        address: cleanAddress,
         vehicleType,
-        vehicleNumber: vehicleNumber.trim().toUpperCase(),
-        licenseNumber: licenseNumber.trim().toUpperCase(),
-        upiId: upiId.trim(),
+        vehicleNumber: cleanVehNo,
+        licenseNumber: cleanLicNo,
+        upiId: cleanUpi,
       };
       await AsyncStorage.setItem(storageKey, JSON.stringify(fleetPayload));
 
@@ -155,15 +214,20 @@ export default function RiderProfileSection({
         name: fullName.trim(),
         fullName: fullName.trim(),
         email: email.trim() || null,
-        gender: ['MALE', 'FEMALE', 'OTHER'].includes(gender) ? gender : 'MALE',
+        gender: validGender,
+        vehicleType,
+        vehicleNumber: cleanVehNo || null,
+        licenseNumber: cleanLicNo || null,
+        zone: cleanZone || null,
+        address: cleanAddress || null,
+        upiId: cleanUpi || null,
       });
 
       if (res?.success) {
         setIsEditing(false);
-        Alert.alert('Profile Saved', 'Rider identity & vehicle profile updated.');
+        Alert.alert('Profile Saved', 'All rider details synced to backend.');
       } else {
-        Alert.alert('Save Warning', res?.error || 'Fleet details saved locally.');
-        setIsEditing(false);
+        Alert.alert('Save Failed', res?.error || 'Could not sync changes with backend.');
       }
     } catch (err) {
       Alert.alert('Save Error', err?.message || 'Could not save profile.');
@@ -175,27 +239,26 @@ export default function RiderProfileSection({
   const tabs = [
     { id: 'courier', label: 'Courier & Vehicle', icon: Bike },
     { id: 'earnings', label: 'Cash & Earnings', icon: Wallet },
-    { id: 'settings', label: 'Settings', icon: Settings },
   ];
 
   return (
     <View style={{ gap: 14 }}>
+      {/* Avatar directly tappable for image upload; single Edit & single Sign Out button */}
       <ProfileHeaderCard
         name={fullName || user?.fullName || user?.name || 'Delivery Partner'}
         roleLabel="RIDER"
         email={email || user?.email || 'No email registered'}
         phone={user?.phone || 'N/A'}
         metaLine={`${zone}${vehicleNumber ? ` • ${vehicleNumber}` : ''}`}
-        avatarUrl={user?.avatar}
+        avatarUrl={avatarUrl || user?.avatar}
         verifiedLabel="VERIFIED"
-        onEditPress={() => {
-          setActiveTab('courier');
-          setIsEditing(true);
-        }}
+        onAvatarPress={handleAvatarPress}
+        avatarUploading={uploadingAvatar}
+        onEditPress={() => setIsEditing(true)}
         onLogout={onLogout}
       />
 
-      {/* Online Duty Quick Strip + Dashboard Link */}
+      {/* Online Duty Quick Strip */}
       <View style={styles.dutyCard}>
         <View style={{ flex: 1 }}>
           <Text style={styles.dutyTitle}>
@@ -236,10 +299,7 @@ export default function RiderProfileSection({
             <TouchableOpacity
               key={tab.id}
               activeOpacity={0.8}
-              onPress={() => {
-                setActiveTab(tab.id);
-                setIsEditing(false);
-              }}
+              onPress={() => setActiveTab(tab.id)}
               style={[profileStyles.tabPill, active && profileStyles.tabPillActive]}
             >
               <Icon size={14} color={active ? '#FFFFFF' : colors.forestPrimary} />
@@ -251,7 +311,7 @@ export default function RiderProfileSection({
         })}
       </ScrollView>
 
-      {/* TAB 1: Courier Identity & Vehicle (Web RiderProfilePage Parity) */}
+      {/* TAB 1: Courier Identity & Vehicle */}
       {activeTab === 'courier' && (
         <View style={profileStyles.tabCard}>
           <View style={profileStyles.tabCardHeader}>
@@ -261,23 +321,117 @@ export default function RiderProfileSection({
                 Personal details, operating zone & payout UPI ID
               </Text>
             </View>
-            {!isEditing && (
-              <TouchableOpacity
-                onPress={() => setIsEditing(true)}
-                style={profileStyles.editPillBtn}
-              >
-                <Edit3 size={13} color={colors.forestPrimary} />
-                <Text style={profileStyles.editPillText}>Edit Details</Text>
-              </TouchableOpacity>
-            )}
           </View>
 
-          {isEditing ? (
-            <View>
-              <Text style={profileStyles.fieldLabel}>Full Name *</Text>
-              <TextInput value={fullName} onChangeText={setFullName} style={profileStyles.input} />
+          <View style={profileStyles.infoGrid}>
+            <View style={profileStyles.infoBox}>
+              <Text style={profileStyles.infoLabel}>Operating Zone</Text>
+              <Text style={profileStyles.infoVal}>{zone || 'Not set'}</Text>
+            </View>
+            <View style={profileStyles.infoBox}>
+              <Text style={profileStyles.infoLabel}>Courier Identity</Text>
+              <Text style={profileStyles.infoVal}>
+                {gender === 'FEMALE' ? 'Female' : gender === 'OTHER' ? 'Other' : 'Male'}
+              </Text>
+            </View>
+            <View style={profileStyles.infoBoxFull}>
+              <Text style={profileStyles.infoLabel}>Vehicle Type</Text>
+              <Text style={profileStyles.infoVal}>{vehicleType}</Text>
+            </View>
+            <View style={profileStyles.infoBox}>
+              <Text style={profileStyles.infoLabel}>Vehicle Reg. No.</Text>
+              <Text style={profileStyles.infoVal}>{vehicleNumber || 'Not added'}</Text>
+            </View>
+            <View style={profileStyles.infoBox}>
+              <Text style={profileStyles.infoLabel}>License No.</Text>
+              <Text style={profileStyles.infoVal}>{licenseNumber || 'Not added'}</Text>
+            </View>
+            <View style={profileStyles.infoBoxFull}>
+              <Text style={profileStyles.infoLabel}>Linked Payout UPI ID</Text>
+              <Text style={profileStyles.infoVal}>{upiId || 'Not set'}</Text>
+            </View>
+            {!!address && (
+              <View style={profileStyles.infoBoxFull}>
+                <Text style={profileStyles.infoLabel}>Residential Address</Text>
+                <Text style={profileStyles.infoVal}>{address}</Text>
+              </View>
+            )}
+          </View>
+        </View>
+      )}
 
-              <Text style={profileStyles.fieldLabel}>Phone Number (Login identifier)</Text>
+      {/* TAB 2: Live Cash & Earnings */}
+      {activeTab === 'earnings' && (
+        <View style={profileStyles.tabCard}>
+          <View style={profileStyles.tabCardHeader}>
+            <View>
+              <Text style={profileStyles.tabCardTitle}>Live Fleet Cash & Wallet</Text>
+              <Text style={profileStyles.tabCardSub}>
+                Synced from `/deliveries/my`, `/cash/my` & `/wallet/my`
+              </Text>
+            </View>
+          </View>
+
+          {loadingStats ? (
+            <ActivityIndicator size="small" color={colors.forestPrimary} style={{ marginVertical: 18 }} />
+          ) : (
+            <View style={profileStyles.infoGrid}>
+              <View style={profileStyles.infoBox}>
+                <Text style={profileStyles.infoLabel}>Completed Deliveries</Text>
+                <Text style={profileStyles.infoVal}>{completedCount}</Text>
+              </View>
+              <View style={profileStyles.infoBox}>
+                <Text style={profileStyles.infoLabel}>Wallet Balance</Text>
+                <Text style={[profileStyles.infoVal, { color: '#047857' }]}>
+                  ₹{walletBalance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                </Text>
+              </View>
+              <View style={profileStyles.infoBoxFull}>
+                <Text style={profileStyles.infoLabel}>Pending COD Cash in Hand</Text>
+                <Text style={[profileStyles.infoVal, { color: '#B45309' }]}>
+                  ₹{cashInHand.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                </Text>
+              </View>
+            </View>
+          )}
+        </View>
+      )}
+
+      {/* POPUP MODAL: Edit Rider Details (NO image field here — tap profile picture directly!) */}
+      <Modal
+        visible={isEditing}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setIsEditing(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalSheet}>
+            <View style={styles.modalHead}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.modalTitle}>Edit Rider Profile</Text>
+                <Text style={styles.modalSub}>
+                  Updates identity, vehicle & payout details in backend
+                </Text>
+              </View>
+              <TouchableOpacity onPress={() => setIsEditing(false)} style={styles.modalClose}>
+                <X size={18} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={{ paddingBottom: 12 }}
+            >
+              <Text style={profileStyles.fieldLabel}>Full Name *</Text>
+              <TextInput
+                value={fullName}
+                onChangeText={setFullName}
+                style={profileStyles.input}
+                placeholder="Full Name"
+              />
+
+              <Text style={profileStyles.fieldLabel}>Phone Number (Login ID)</Text>
               <TextInput
                 value={user?.phone || ''}
                 editable={false}
@@ -290,6 +444,7 @@ export default function RiderProfileSection({
                 onChangeText={setEmail}
                 keyboardType="email-address"
                 autoCapitalize="none"
+                placeholder="rider@oshudwala.com"
                 style={profileStyles.input}
               />
 
@@ -298,6 +453,7 @@ export default function RiderProfileSection({
                 {[
                   { k: 'MALE', l: 'Male Courier' },
                   { k: 'FEMALE', l: 'Female Courier' },
+                  { k: 'OTHER', l: 'Other' },
                 ].map((opt) => (
                   <TouchableOpacity
                     key={opt.k}
@@ -317,7 +473,12 @@ export default function RiderProfileSection({
               </View>
 
               <Text style={profileStyles.fieldLabel}>Operating Zone / Hub</Text>
-              <TextInput value={zone} onChangeText={setZone} style={profileStyles.input} />
+              <TextInput
+                value={zone}
+                onChangeText={setZone}
+                placeholder="Durgapur & Kolkata Hub"
+                style={profileStyles.input}
+              />
 
               <Text style={profileStyles.fieldLabel}>Residential Address</Text>
               <TextInput
@@ -373,129 +534,35 @@ export default function RiderProfileSection({
                 placeholder="9876543210@upi"
                 style={profileStyles.input}
               />
+            </ScrollView>
 
-              <View style={profileStyles.editBtnsRow}>
-                <TouchableOpacity
-                  onPress={() => setIsEditing(false)}
-                  style={profileStyles.cancelEditBtn}
-                >
-                  <Text style={profileStyles.cancelEditText}>Cancel</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={handleSaveProfile}
-                  disabled={isSaving}
-                  style={profileStyles.saveEditBtn}
-                >
-                  {isSaving ? (
-                    <ActivityIndicator size="small" color="#FFF" />
-                  ) : (
-                    <Text style={profileStyles.saveEditText}>Save Profile Changes</Text>
-                  )}
-                </TouchableOpacity>
-              </View>
-            </View>
-          ) : (
-            <View style={profileStyles.infoGrid}>
-              <View style={profileStyles.infoBox}>
-                <Text style={profileStyles.infoLabel}>Operating Zone</Text>
-                <Text style={profileStyles.infoVal}>{zone}</Text>
-              </View>
-              <View style={profileStyles.infoBox}>
-                <Text style={profileStyles.infoLabel}>Courier Identity</Text>
-                <Text style={profileStyles.infoVal}>{gender === 'FEMALE' ? 'Female' : 'Male'}</Text>
-              </View>
-              <View style={profileStyles.infoBoxFull}>
-                <Text style={profileStyles.infoLabel}>Vehicle Type</Text>
-                <Text style={profileStyles.infoVal}>{vehicleType}</Text>
-              </View>
-              <View style={profileStyles.infoBox}>
-                <Text style={profileStyles.infoLabel}>Vehicle Reg. No.</Text>
-                <Text style={profileStyles.infoVal}>{vehicleNumber || 'Not added'}</Text>
-              </View>
-              <View style={profileStyles.infoBox}>
-                <Text style={profileStyles.infoLabel}>License No.</Text>
-                <Text style={profileStyles.infoVal}>{licenseNumber || 'Not added'}</Text>
-              </View>
-              <View style={profileStyles.infoBoxFull}>
-                <Text style={profileStyles.infoLabel}>Linked Payout UPI ID</Text>
-                <Text style={profileStyles.infoVal}>{upiId || 'Not set'}</Text>
-              </View>
-              {!!address && (
-                <View style={profileStyles.infoBoxFull}>
-                  <Text style={profileStyles.infoLabel}>Residential Address</Text>
-                  <Text style={profileStyles.infoVal}>{address}</Text>
-                </View>
-              )}
-            </View>
-          )}
-        </View>
-      )}
-
-      {/* TAB 2: Live Cash & Earnings */}
-      {activeTab === 'earnings' && (
-        <View style={profileStyles.tabCard}>
-          <View style={profileStyles.tabCardHeader}>
-            <View>
-              <Text style={profileStyles.tabCardTitle}>Live Fleet Cash & Wallet</Text>
-              <Text style={profileStyles.tabCardSub}>
-                Synced from `/deliveries/my`, `/cash/my` & `/wallet/my`
-              </Text>
+            <View style={profileStyles.editBtnsRow}>
+              <TouchableOpacity
+                onPress={() => setIsEditing(false)}
+                style={profileStyles.cancelEditBtn}
+              >
+                <Text style={profileStyles.cancelEditText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={handleSaveProfile}
+                disabled={isSaving}
+                style={[
+                  profileStyles.saveEditBtn,
+                  { flexDirection: 'row', gap: 6 },
+                  isSaving && { opacity: 0.6 },
+                ]}
+              >
+                {isSaving ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <CheckCircle2 size={15} color="#FFFFFF" />
+                )}
+                <Text style={profileStyles.saveEditText}>Save Profile</Text>
+              </TouchableOpacity>
             </View>
           </View>
-
-          {loadingStats ? (
-            <ActivityIndicator size="small" color={colors.forestPrimary} style={{ marginVertical: 18 }} />
-          ) : (
-            <View style={profileStyles.infoGrid}>
-              <View style={profileStyles.infoBox}>
-                <Text style={profileStyles.infoLabel}>Completed Deliveries</Text>
-                <Text style={profileStyles.infoVal}>{completedCount}</Text>
-              </View>
-              <View style={profileStyles.infoBox}>
-                <Text style={profileStyles.infoLabel}>Wallet Balance</Text>
-                <Text style={[profileStyles.infoVal, { color: '#047857' }]}>
-                  ₹{walletBalance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                </Text>
-              </View>
-              <View style={profileStyles.infoBoxFull}>
-                <Text style={profileStyles.infoLabel}>Pending COD Cash in Hand</Text>
-                <Text style={[profileStyles.infoVal, { color: '#B45309' }]}>
-                  ₹{cashInHand.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                </Text>
-              </View>
-            </View>
-          )}
         </View>
-      )}
-
-      {/* TAB 3: Settings */}
-      {activeTab === 'settings' && <SettingsTabCard isAuthenticated={isAuthenticated} />}
-
-      <ProfileFooterCard
-        onLogout={onLogout}
-        extraLinks={[
-          {
-            label: 'Assigned Deliveries',
-            icon: Package,
-            onPress: () => router.push('/(rider)/assigned-orders'),
-          },
-          {
-            label: 'COD Cash & Hub Remittance',
-            icon: Coins,
-            onPress: () => router.push('/(rider)/cash'),
-          },
-          {
-            label: 'Earnings & UPI Payouts',
-            icon: Wallet,
-            onPress: () => router.push('/(rider)/earnings'),
-          },
-          {
-            label: 'Completed Delivery History',
-            icon: History,
-            onPress: () => router.push('/(rider)/delivery-history'),
-          },
-        ]}
-      />
+      </Modal>
     </View>
   );
 }
@@ -523,4 +590,35 @@ const styles = StyleSheet.create({
     borderRadius: 12,
   },
   dutyToggleText: { color: '#FFFFFF', fontSize: 11.5, fontWeight: '800' },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(9, 47, 37, 0.55)',
+    justifyContent: 'flex-end',
+  },
+  modalSheet: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: 18,
+    maxHeight: '88%',
+    gap: 10,
+  },
+  modalHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingBottom: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.borderSubtle,
+  },
+  modalTitle: { fontSize: 17, fontWeight: '800', color: colors.forestDark },
+  modalSub: { fontSize: 11.5, color: colors.textSecondary, marginTop: 2 },
+  modalClose: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: colors.surfaceWarm,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 });

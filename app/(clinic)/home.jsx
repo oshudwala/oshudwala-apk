@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useMemo } from 'react';
+import React, { useState, useCallback, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -9,6 +9,7 @@ import {
   RefreshControl,
   Modal,
   Alert,
+  Image,
 } from 'react-native';
 import { useRouter, useFocusEffect } from 'expo-router';
 import {
@@ -28,7 +29,6 @@ import {
   RefreshCw,
 } from 'lucide-react-native';
 import WorkspaceHeader from '../../src/components/workspace/WorkspaceHeader';
-import MetricCard from '../../src/components/workspace/MetricCard';
 import StatusBadge from '../../src/components/workspace/StatusBadge';
 import clinicWorkspaceApi, { getTodayIso } from '../../src/services/api/clinicWorkspace.api';
 import { useAuthStore } from '../../src/store/useAuthStore';
@@ -38,35 +38,39 @@ export default function ClinicDashboardScreen() {
   const router = useRouter();
   const { user, rawRole } = useAuthStore();
 
-  const [clinic, setClinic] = useState(null);
-  const [doctors, setDoctors] = useState([]);
-  const [appointments, setAppointments] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const initialSnap = clinicWorkspaceApi.getCachedSnapshot(getTodayIso());
+  const [clinic, setClinic] = useState(initialSnap.clinic);
+  const [doctors, setDoctors] = useState(initialSnap.doctors);
+  const [appointments, setAppointments] = useState(initialSnap.appointments);
+  const [loading, setLoading] = useState(!initialSnap.clinic && initialSnap.doctors.length === 0);
   const [refreshing, setRefreshing] = useState(false);
   const [callingNext, setCallingNext] = useState(false);
   const [showLobbyTv, setShowLobbyTv] = useState(false);
+  const hasLoadedOnceRef = useRef(Boolean(initialSnap.clinic));
 
   const loadDashboard = useCallback(
-    async (isRefresh = false) => {
-      if (isRefresh) setRefreshing(true);
-      else setLoading(true);
+    async (isManualRefresh = false) => {
+      if (isManualRefresh) setRefreshing(true);
+      else if (!hasLoadedOnceRef.current) setLoading(true);
+
       try {
-        const myClinic = await clinicWorkspaceApi.getMyClinic().catch(() => null);
-        setClinic(myClinic);
+        const today = getTodayIso();
+        // Run clinic/doctors & today's appointments in parallel where possible
+        const myClinic = await clinicWorkspaceApi.getMyClinic(isManualRefresh).catch(() => null);
+        if (myClinic) setClinic(myClinic);
 
-        const docs = await clinicWorkspaceApi
-          .getClinicDoctors(myClinic?.id, rawRole, false)
-          .catch(() => []);
+        const [docs, appts] = await Promise.all([
+          clinicWorkspaceApi
+            .getClinicDoctors(myClinic?.id, rawRole, false, isManualRefresh)
+            .catch(() => []),
+          clinicWorkspaceApi
+            .getAllClinicAppointments([], today, isManualRefresh)
+            .catch(() => []),
+        ]);
+
         setDoctors(docs);
-
-        if (docs.length > 0) {
-          const appts = await clinicWorkspaceApi
-            .getAllClinicAppointments(docs, getTodayIso())
-            .catch(() => []);
-          setAppointments(appts);
-        } else {
-          setAppointments([]);
-        }
+        setAppointments(appts);
+        hasLoadedOnceRef.current = true;
       } catch (err) {
         console.warn('Clinic dashboard load error:', err);
       } finally {
@@ -147,10 +151,10 @@ export default function ClinicDashboardScreen() {
         subtitle={clinic?.name || 'OPD & Token Operations'}
       />
 
-      {loading && !refreshing ? (
+      {loading && !refreshing && doctors.length === 0 ? (
         <View style={styles.center}>
           <ActivityIndicator size="large" color={colors.forestPrimary} />
-          <Text style={styles.loadingText}>Syncing clinic OPD desk...</Text>
+          <Text style={styles.loadingText}>Loading clinic OPD desk...</Text>
         </View>
       ) : (
         <ScrollView
@@ -225,43 +229,77 @@ export default function ClinicDashboardScreen() {
             </View>
           </View>
 
-          {/* 4 KPI Grid */}
+          {/* 4 KPI Grid — Equal 2x2 Layout with Crisp Visible Numbers */}
           <View style={styles.kpiRow}>
-            <MetricCard
-              title="In Consultation"
-              value={String(inConsultation.length)}
-              caption="Active chambers"
-              icon={Stethoscope}
-              colorScheme="emerald"
+            <TouchableOpacity
+              style={styles.kpiCard}
+              activeOpacity={0.85}
               onPress={() => router.push('/(clinic)/queue')}
-            />
-            <MetricCard
-              title="Waiting Lobby"
-              value={String(waitingLobby.length)}
-              caption="In OPD queue"
-              icon={Users}
-              colorScheme="blue"
+            >
+              <View style={styles.kpiTop}>
+                <View style={[styles.kpiIconBox, { backgroundColor: '#D1FAE5' }]}>
+                  <Stethoscope size={17} color="#047857" />
+                </View>
+                <Text style={[styles.kpiValue, { color: '#065F46' }]}>
+                  {inConsultation.length}
+                </Text>
+              </View>
+              <Text style={styles.kpiTitle}>In Consultation</Text>
+              <Text style={styles.kpiCaption}>Active chambers right now</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.kpiCard}
+              activeOpacity={0.85}
               onPress={() => router.push('/(clinic)/queue')}
-            />
+            >
+              <View style={styles.kpiTop}>
+                <View style={[styles.kpiIconBox, { backgroundColor: '#DBEAFE' }]}>
+                  <Users size={17} color="#1D4ED8" />
+                </View>
+                <Text style={[styles.kpiValue, { color: '#1E3A8A' }]}>
+                  {waitingLobby.length}
+                </Text>
+              </View>
+              <Text style={styles.kpiTitle}>Waiting Lobby</Text>
+              <Text style={styles.kpiCaption}>Patients in OPD queue</Text>
+            </TouchableOpacity>
           </View>
 
           <View style={styles.kpiRow}>
-            <MetricCard
-              title="Completed Today"
-              value={String(completedToday.length)}
-              caption="Consultations done"
-              icon={CheckCircle2}
-              colorScheme="purple"
+            <TouchableOpacity
+              style={styles.kpiCard}
+              activeOpacity={0.85}
               onPress={() => router.push('/(clinic)/appointments')}
-            />
-            <MetricCard
-              title="Doctors On Duty"
-              value={String(activeDoctors.length)}
-              caption={`${doctors.length} total assigned`}
-              icon={Building2}
-              colorScheme="amber"
+            >
+              <View style={styles.kpiTop}>
+                <View style={[styles.kpiIconBox, { backgroundColor: '#F3E8FF' }]}>
+                  <CheckCircle2 size={17} color="#7E22CE" />
+                </View>
+                <Text style={[styles.kpiValue, { color: '#6B21A8' }]}>
+                  {completedToday.length}
+                </Text>
+              </View>
+              <Text style={styles.kpiTitle}>Completed Today</Text>
+              <Text style={styles.kpiCaption}>Consultations finished</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.kpiCard}
+              activeOpacity={0.85}
               onPress={() => router.push('/(clinic)/doctors')}
-            />
+            >
+              <View style={styles.kpiTop}>
+                <View style={[styles.kpiIconBox, { backgroundColor: '#FEF3C7' }]}>
+                  <Building2 size={17} color="#B45309" />
+                </View>
+                <Text style={[styles.kpiValue, { color: '#92400E' }]}>
+                  {activeDoctors.length}
+                </Text>
+              </View>
+              <Text style={styles.kpiTitle}>Doctors On Duty</Text>
+              <Text style={styles.kpiCaption}>{doctors.length} total assigned</Text>
+            </TouchableOpacity>
           </View>
 
           {/* Live Token Queue Monitor */}
@@ -270,7 +308,7 @@ export default function ClinicDashboardScreen() {
               <View style={{ flex: 1 }}>
                 <Text style={styles.panelTitle}>Live Token Queue Monitor</Text>
                 <Text style={styles.panelSub}>
-                  Today's real-time patient sequence ({appointments.length} total)
+                  Today's patient sequence ({appointments.length} total)
                 </Text>
               </View>
               <TouchableOpacity
@@ -310,7 +348,7 @@ export default function ClinicDashboardScreen() {
                 <ListOrdered size={28} color={colors.textMuted} />
                 <Text style={styles.emptyTitle}>No OPD tokens today</Text>
                 <Text style={styles.emptySub}>
-                  Book a walk-in patient or view all appointments to begin queue flow.
+                  Book a walk-in patient or check upcoming appointments to start the queue.
                 </Text>
               </View>
             ) : (
@@ -398,14 +436,18 @@ export default function ClinicDashboardScreen() {
                 return (
                   <View key={doc.pharmacyDoctorId} style={styles.chamberCard}>
                     <View style={styles.chamberTop}>
-                      <View style={styles.docAvatar}>
-                        <Text style={styles.docAvatarTxt}>
-                          {String(doc.name || 'D')
-                            .replace(/^Dr\.?\s*/i, '')
-                            .charAt(0)
-                            .toUpperCase()}
-                        </Text>
-                      </View>
+                      {doc.imageUrl ? (
+                        <Image source={{ uri: doc.imageUrl }} style={styles.docAvatarImg} />
+                      ) : (
+                        <View style={styles.docAvatar}>
+                          <Text style={styles.docAvatarTxt}>
+                            {String(doc.name || 'D')
+                              .replace(/^Dr\.?\s*/i, '')
+                              .charAt(0)
+                              .toUpperCase()}
+                          </Text>
+                        </View>
+                      )}
                       <View style={{ flex: 1 }}>
                         <Text style={styles.docName} numberOfLines={1}>
                           Dr. {String(doc.name || '').replace(/^Dr\.?\s*/i, '')}
@@ -560,7 +602,7 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.surfaceBg },
   center: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 10 },
   loadingText: { fontSize: 13, color: colors.textSecondary, fontWeight: '600' },
-  content: { padding: 16, paddingBottom: 32, gap: 14 },
+  content: { padding: 16, paddingBottom: 32, gap: 12 },
   heroCard: {
     backgroundColor: colors.forestDark,
     borderRadius: 22,
@@ -634,6 +676,47 @@ const styles = StyleSheet.create({
   },
   heroSecondaryTxt: { fontSize: 12, fontWeight: '700', color: '#FFFFFF' },
   kpiRow: { flexDirection: 'row', gap: 10 },
+  kpiCard: {
+    flex: 1,
+    backgroundColor: colors.surfacePure,
+    borderRadius: 18,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
+    gap: 5,
+    elevation: 2,
+    shadowColor: '#06432F',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.05,
+    shadowRadius: 6,
+  },
+  kpiTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 4,
+  },
+  kpiIconBox: {
+    width: 34,
+    height: 34,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  kpiValue: {
+    fontSize: 24,
+    fontWeight: '900',
+  },
+  kpiTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: colors.textMain,
+  },
+  kpiCaption: {
+    fontSize: 11,
+    color: colors.textMuted,
+    fontWeight: '600',
+  },
   panelCard: {
     backgroundColor: colors.surfacePure,
     borderRadius: 20,
@@ -728,6 +811,13 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   chamberTop: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  docAvatarImg: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
+  },
   docAvatar: {
     width: 40,
     height: 40,

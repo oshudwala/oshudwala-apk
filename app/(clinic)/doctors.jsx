@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useMemo } from 'react';
+import React, { useState, useCallback, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -10,8 +10,10 @@ import {
   RefreshControl,
   Modal,
   Alert,
+  Image,
 } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
+import * as ImagePicker from 'expo-image-picker';
 import {
   Stethoscope,
   UserPlus,
@@ -23,10 +25,13 @@ import {
   Clock,
   Calendar,
   ArrowRight,
+  ArrowLeft,
   Power,
   X,
   Users,
   Link2,
+  Camera,
+  Check,
 } from 'lucide-react-native';
 import WorkspaceHeader from '../../src/components/workspace/WorkspaceHeader';
 import StatusBadge from '../../src/components/workspace/StatusBadge';
@@ -67,36 +72,45 @@ const TIME_PRESETS = [
   '09:00 PM',
 ];
 
+const EMPTY_ONBOARD_FORM = {
+  fullName: '',
+  phone: '',
+  email: '',
+  qualifications: '',
+  registrationNumber: '',
+  experienceYears: '',
+  fee: '',
+  imageUrl: '',
+  localImageUri: '',
+  selectedSpecIds: [],
+  customSpec: '',
+};
+
 export default function ClinicManagementScreen() {
   const router = useRouter();
   const { rawRole } = useAuthStore();
 
+  const initialSnap = clinicWorkspaceApi.getCachedSnapshot(getTodayIso());
   const [activeTab, setActiveTab] = useState('availability'); // 'availability' | 'manage' | 'assign'
-  const [clinic, setClinic] = useState(null);
-  const [doctors, setDoctors] = useState([]);
-  const [todayAppts, setTodayAppts] = useState([]);
-  const [globalDoctors, setGlobalDoctors] = useState([]);
-  const [specializations, setSpecializations] = useState([]);
+  const [clinic, setClinic] = useState(initialSnap.clinic);
+  const [doctors, setDoctors] = useState(initialSnap.doctors);
+  const [todayAppts, setTodayAppts] = useState(initialSnap.appointments);
+  const [globalDoctors, setGlobalDoctors] = useState(initialSnap.globalDoctors);
+  const [specializations, setSpecializations] = useState(initialSnap.specializations);
 
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(
+    !initialSnap.clinic && initialSnap.doctors.length === 0
+  );
   const [refreshing, setRefreshing] = useState(false);
   const [busyId, setBusyId] = useState('');
+  const hasLoadedOnceRef = useRef(Boolean(initialSnap.clinic));
 
-  // Tab 2: Manage Add/Remove Doctors state
+  // Tab 2: Add / Remove Doctors state
   const [manageSearch, setManageSearch] = useState('');
   const [showOnboardModal, setShowOnboardModal] = useState(false);
   const [onboardSaving, setOnboardSaving] = useState(false);
-  const [onboardForm, setOnboardForm] = useState({
-    fullName: '',
-    phone: '',
-    email: '',
-    qualifications: 'MBBS, MD',
-    registrationNumber: '',
-    experienceYears: '5',
-    fee: '500',
-    selectedSpecIds: [],
-    customSpec: '',
-  });
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [onboardForm, setOnboardForm] = useState(EMPTY_ONBOARD_FORM);
 
   const [editDoctor, setEditDoctor] = useState(null);
   const [editSaving, setEditSaving] = useState(false);
@@ -107,7 +121,9 @@ export default function ClinicManagementScreen() {
     qualifications: '',
     registrationNumber: '',
     experienceYears: '',
-    fee: '500',
+    fee: '',
+    imageUrl: '',
+    localImageUri: '',
     selectedSpecIds: [],
   });
 
@@ -127,8 +143,9 @@ export default function ClinicManagementScreen() {
   const [assignView, setAssignView] = useState('wizard'); // 'wizard' | 'directory'
   const [assignStep, setAssignStep] = useState(1);
   const [assignSearch, setAssignSearch] = useState('');
+  const [assignSpecFilter, setAssignSpecFilter] = useState('ALL');
   const [selectedPlatformDoc, setSelectedPlatformDoc] = useState(null);
-  const [assignFee, setAssignFee] = useState('500');
+  const [assignFee, setAssignFee] = useState('');
   const [assignRecurrence, setAssignRecurrence] = useState('WEEKLY');
   const [assignDays, setAssignDays] = useState([1, 3, 5]);
   const [assignStartTime, setAssignStartTime] = useState('10:00 AM');
@@ -140,28 +157,26 @@ export default function ClinicManagementScreen() {
   const loadManagementData = useCallback(
     async (isRefresh = false) => {
       if (isRefresh) setRefreshing(true);
-      else setLoading(true);
+      else if (!hasLoadedOnceRef.current) setLoading(true);
       try {
-        const myClinic = await clinicWorkspaceApi.getMyClinic().catch(() => null);
-        setClinic(myClinic);
+        const myClinic = await clinicWorkspaceApi.getMyClinic(isRefresh).catch(() => null);
+        if (myClinic) setClinic(myClinic);
 
-        const [docs, gDocs, specs] = await Promise.all([
-          clinicWorkspaceApi.getClinicDoctors(myClinic?.id, rawRole, true).catch(() => []),
-          clinicWorkspaceApi.getGlobalDoctors().catch(() => []),
-          clinicWorkspaceApi.getSpecializations().catch(() => []),
+        const [docs, gDocs, specs, appts] = await Promise.all([
+          clinicWorkspaceApi
+            .getClinicDoctors(myClinic?.id, rawRole, true, isRefresh)
+            .catch(() => []),
+          clinicWorkspaceApi.getGlobalDoctors('', isRefresh).catch(() => []),
+          clinicWorkspaceApi.getSpecializations(isRefresh).catch(() => []),
+          clinicWorkspaceApi
+            .getAllClinicAppointments([], getTodayIso(), isRefresh)
+            .catch(() => []),
         ]);
         setDoctors(docs);
         setGlobalDoctors(gDocs);
         setSpecializations(specs);
-
-        if (docs.length > 0) {
-          const appts = await clinicWorkspaceApi
-            .getAllClinicAppointments(docs, getTodayIso())
-            .catch(() => []);
-          setTodayAppts(appts);
-        } else {
-          setTodayAppts([]);
-        }
+        setTodayAppts(appts);
+        hasLoadedOnceRef.current = true;
       } catch (err) {
         console.warn('Clinic management load error:', err);
       } finally {
@@ -183,19 +198,38 @@ export default function ClinicManagementScreen() {
     [doctors]
   );
 
+  const availableSpecFilters = useMemo(() => {
+    const names = new Set();
+    globalDoctors
+      .filter((d) => !assignedDoctorIds.has(d.id))
+      .forEach((d) => {
+        (d.specializations || []).forEach((s) => {
+          if (s) names.add(s);
+        });
+      });
+    return Array.from(names).slice(0, 8);
+  }, [globalDoctors, assignedDoctorIds]);
+
   const availablePlatformDocs = useMemo(() => {
     const q = assignSearch.trim().toLowerCase();
     return globalDoctors
       .filter((d) => !assignedDoctorIds.has(d.id))
       .filter((d) => {
+        if (assignSpecFilter !== 'ALL') {
+          const matchesSpec = (d.specializations || []).some(
+            (s) => s.toLowerCase() === assignSpecFilter.toLowerCase()
+          );
+          if (!matchesSpec) return false;
+        }
         if (!q) return true;
         return (
           String(d.name || '').toLowerCase().includes(q) ||
           String(d.specialization || '').toLowerCase().includes(q) ||
-          String(d.registrationNumber || '').toLowerCase().includes(q)
+          String(d.registrationNumber || '').toLowerCase().includes(q) ||
+          String(d.qualifications || '').toLowerCase().includes(q)
         );
       });
-  }, [globalDoctors, assignedDoctorIds, assignSearch]);
+  }, [globalDoctors, assignedDoctorIds, assignSearch, assignSpecFilter]);
 
   const filteredManageDoctors = useMemo(() => {
     const q = manageSearch.trim().toLowerCase();
@@ -217,6 +251,60 @@ export default function ClinicManagementScreen() {
         String(d.specialization || '').toLowerCase().includes(q)
     );
   }, [doctors, directorySearch]);
+
+  const pickDoctorPhoto = async (mode) => {
+    try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm?.granted) {
+        Alert.alert(
+          'Permission Required',
+          'Allow photo library access to upload a doctor profile photo.'
+        );
+        return;
+      }
+
+      const picked = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.78,
+      });
+
+      if (picked?.canceled || !picked?.assets?.[0]?.uri) return;
+      const uri = picked.assets[0].uri;
+
+      if (mode === 'onboard') {
+        setOnboardForm((p) => ({ ...p, localImageUri: uri }));
+      } else {
+        setEditForm((p) => ({ ...p, localImageUri: uri }));
+      }
+
+      setUploadingPhoto(true);
+      try {
+        const uploadedUrl = await clinicWorkspaceApi.uploadDoctorImage(
+          uri,
+          `doctor-${Date.now()}`
+        );
+        if (uploadedUrl) {
+          if (mode === 'onboard') {
+            setOnboardForm((p) => ({ ...p, imageUrl: uploadedUrl }));
+          } else {
+            setEditForm((p) => ({ ...p, imageUrl: uploadedUrl }));
+          }
+        }
+      } catch (err) {
+        Alert.alert(
+          'Upload Notice',
+          err?.response?.data?.message ||
+            'Could not upload photo to cloud storage. You can retry picking the photo.'
+        );
+      } finally {
+        setUploadingPhoto(false);
+      }
+    } catch (err) {
+      Alert.alert('Image Picker Error', err?.message || 'Unable to open gallery.');
+    }
+  };
 
   const handleToggleActive = async (doc) => {
     const nextActive = !doc.isActive;
@@ -391,6 +479,10 @@ export default function ClinicManagementScreen() {
       Alert.alert('Clinic Not Ready', 'Could not resolve active clinic ID.');
       return;
     }
+    if (uploadingPhoto) {
+      Alert.alert('Please Wait', 'Doctor photo upload is still finishing.');
+      return;
+    }
     const cleanPhone = onboardForm.phone.replace(/\D/g, '').slice(-10);
     const cleanEmail = onboardForm.email.trim();
     if (onboardForm.fullName.trim().length < 2) {
@@ -404,7 +496,7 @@ export default function ClinicManagementScreen() {
 
     const customName = onboardForm.customSpec.trim();
     if (onboardForm.selectedSpecIds.length === 0 && !customName) {
-      Alert.alert('Validation', 'Select at least one specialization or type one.');
+      Alert.alert('Validation', 'Select at least one specialization or enter one.');
       return;
     }
 
@@ -421,24 +513,15 @@ export default function ClinicManagementScreen() {
           ? Number(onboardForm.experienceYears)
           : null,
         consultationFeePaise: Math.round(Number(onboardForm.fee || 0) * 100),
+        imageUrl: onboardForm.imageUrl || null,
         ...(onboardForm.selectedSpecIds.length > 0
           ? { specializationIds: onboardForm.selectedSpecIds }
           : { specialization: customName }),
       });
 
       setShowOnboardModal(false);
-      setOnboardForm({
-        fullName: '',
-        phone: '',
-        email: '',
-        qualifications: 'MBBS, MD',
-        registrationNumber: '',
-        experienceYears: '5',
-        fee: '500',
-        selectedSpecIds: [],
-        customSpec: '',
-      });
-      Alert.alert('Doctor Onboarded', 'New doctor added to your clinic roster.');
+      setOnboardForm(EMPTY_ONBOARD_FORM);
+      Alert.alert('Doctor Added', 'Doctor onboarded and saved to your clinic roster.');
       await loadManagementData(true);
     } catch (err) {
       Alert.alert(
@@ -458,14 +541,20 @@ export default function ClinicManagementScreen() {
       email: String(doc.email || ''),
       qualifications: String(doc.qualifications || ''),
       registrationNumber: String(doc.registrationNumber || ''),
-      experienceYears: doc.experienceYears ? String(doc.experienceYears) : '',
-      fee: String(doc.fee || 500),
+      experienceYears: doc.experienceYears != null ? String(doc.experienceYears) : '',
+      fee: doc.fee != null ? String(doc.fee) : '',
+      imageUrl: String(doc.imageUrl || ''),
+      localImageUri: '',
       selectedSpecIds: Array.isArray(doc.specializationIds) ? doc.specializationIds : [],
     });
   };
 
   const handleSaveEditDoctor = async () => {
     if (!editDoctor || !clinic?.id) return;
+    if (uploadingPhoto) {
+      Alert.alert('Please Wait', 'Doctor photo upload is still finishing.');
+      return;
+    }
     if (editForm.fullName.trim().length < 2) {
       Alert.alert('Validation', 'Full name must be at least 2 characters.');
       return;
@@ -483,12 +572,12 @@ export default function ClinicManagementScreen() {
           ? Number(editForm.experienceYears)
           : null,
         consultationFeePaise: Math.round(Number(editForm.fee || 0) * 100),
+        imageUrl: editForm.imageUrl || null,
         ...(editForm.selectedSpecIds.length > 0
           ? { specializationIds: editForm.selectedSpecIds }
           : {}),
       });
 
-      // Also sync pharmacyDoctor fee via /doctors/assign upsert
       await clinicWorkspaceApi
         .assignDoctor({
           pharmacyId: clinic.id,
@@ -498,7 +587,7 @@ export default function ClinicManagementScreen() {
         .catch(() => {});
 
       setEditDoctor(null);
-      Alert.alert('Updated', 'Doctor credentials and clinic fee saved.');
+      Alert.alert('Updated', 'Doctor credentials, photo, and clinic fee saved.');
       await loadManagementData(true);
     } catch (err) {
       Alert.alert(
@@ -512,6 +601,10 @@ export default function ClinicManagementScreen() {
 
   const handleCompleteAssignWizard = async () => {
     if (!clinic?.id || !selectedPlatformDoc) return;
+    if (assignFee.trim() === '' || Number.isNaN(Number(assignFee))) {
+      Alert.alert('Consultation Fee Required', 'Please enter a valid clinic consultation fee (₹).');
+      return;
+    }
     const startMin = parseTimeToMinutes(assignStartTime);
     const endMin = parseTimeToMinutes(assignEndTime);
     if (startMin == null || endMin == null || startMin >= endMin) {
@@ -524,7 +617,7 @@ export default function ClinicManagementScreen() {
       const res = await clinicWorkspaceApi.assignDoctor({
         pharmacyId: clinic.id,
         doctorId: selectedPlatformDoc.id,
-        consultationFeePaise: Math.round(Number(assignFee || 500) * 100),
+        consultationFeePaise: Math.round(Number(assignFee) * 100),
       });
 
       const pdId = res?.id || res?.pharmacyDoctor?.id;
@@ -564,9 +657,10 @@ export default function ClinicManagementScreen() {
 
       Alert.alert(
         'Doctor Assigned',
-        `Dr. ${String(selectedPlatformDoc.name || '').replace(/^Dr\.?\s*/i, '')} assigned with initial chamber schedule.`
+        `Dr. ${String(selectedPlatformDoc.name || '').replace(/^Dr\.?\s*/i, '')} assigned with chamber schedule.`
       );
       setSelectedPlatformDoc(null);
+      setAssignFee('');
       setAssignStep(1);
       setAssignView('directory');
       await loadManagementData(true);
@@ -593,6 +687,34 @@ export default function ClinicManagementScreen() {
     else setter([...list, specId]);
   };
 
+  const renderAvatar = (doc, size = 44) =>
+    doc?.imageUrl ? (
+      <Image
+        source={{ uri: doc.imageUrl }}
+        style={{
+          width: size,
+          height: size,
+          borderRadius: 13,
+          borderWidth: 1,
+          borderColor: colors.borderSubtle,
+        }}
+      />
+    ) : (
+      <View
+        style={[
+          styles.docAvatar,
+          { width: size, height: size, borderRadius: 13 },
+        ]}
+      >
+        <Text style={styles.docAvatarTxt}>
+          {String(doc?.name || 'D')
+            .replace(/^Dr\.?\s*/i, '')
+            .charAt(0)
+            .toUpperCase()}
+        </Text>
+      </View>
+    );
+
   return (
     <View style={styles.screen}>
       <WorkspaceHeader
@@ -600,35 +722,31 @@ export default function ClinicManagementScreen() {
         subtitle={`${clinic?.name || 'Clinic'} • ${doctors.length} Assigned`}
       />
 
-      {/* Top Forest Banner + 3 Management Sub-Tabs */}
+      {/* Top Forest Banner + Fixed Non-Scrolling 3-Column Segmented Tab Bar */}
       <View style={styles.topBand}>
         <View style={styles.heroCard}>
           <View style={styles.heroGlow} />
           <Text style={styles.heroOverline}>ROSTER & CHAMBER CONTROLS</Text>
           <Text style={styles.heroTitle}>Clinic Doctors Management</Text>
           <Text style={styles.heroSub}>
-            Control duty availability, onboard doctors, and assign platform specialists
+            Control availability, add/remove clinic staff & assign platform doctors
           </Text>
 
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.subTabsRow}
-          >
+          <View style={styles.subTabsGrid}>
             {[
               {
                 key: 'availability',
-                label: `Doctors Availability (${doctors.length})`,
+                label: `Availability (${doctors.length})`,
                 icon: Clock,
               },
               {
                 key: 'manage',
-                label: 'Add / Remove Doctors',
+                label: 'Add / Remove',
                 icon: Users,
               },
               {
                 key: 'assign',
-                label: 'Assign Doctors',
+                label: 'Assign',
                 icon: Link2,
               },
             ].map((t) => {
@@ -647,17 +765,18 @@ export default function ClinicManagementScreen() {
                   />
                   <Text
                     style={[styles.subTabTxt, active && styles.subTabTxtActive]}
+                    numberOfLines={1}
                   >
                     {t.label}
                   </Text>
                 </TouchableOpacity>
               );
             })}
-          </ScrollView>
+          </View>
         </View>
       </View>
 
-      {loading && !refreshing ? (
+      {loading && !refreshing && doctors.length === 0 ? (
         <View style={styles.center}>
           <ActivityIndicator size="large" color={colors.forestPrimary} />
           <Text style={styles.loadingTxt}>Loading clinic doctors & schedules...</Text>
@@ -682,7 +801,7 @@ export default function ClinicManagementScreen() {
                   <Stethoscope size={30} color={colors.textMuted} />
                   <Text style={styles.emptyTitle}>No doctors assigned yet</Text>
                   <Text style={styles.emptySub}>
-                    Switch to Add / Remove or Assign Doctors to populate your OPD roster.
+                    Use Add / Remove or Assign tab to populate your OPD roster.
                   </Text>
                 </View>
               ) : (
@@ -698,21 +817,15 @@ export default function ClinicManagementScreen() {
                   return (
                     <View key={doc.pharmacyDoctorId} style={styles.card}>
                       <View style={styles.cardHead}>
-                        <View style={styles.docAvatar}>
-                          <Text style={styles.docAvatarTxt}>
-                            {String(doc.name || 'D')
-                              .replace(/^Dr\.?\s*/i, '')
-                              .charAt(0)
-                              .toUpperCase()}
-                          </Text>
-                        </View>
+                        {renderAvatar(doc)}
                         <View style={{ flex: 1 }}>
                           <Text style={styles.docName}>
                             Dr. {String(doc.name || '').replace(/^Dr\.?\s*/i, '')}
                           </Text>
                           <Text style={styles.docSpec}>{doc.specialization}</Text>
                           <Text style={styles.docMeta}>
-                            Fee ₹{doc.fee || 0} • {doc.experienceYears || 0} yrs exp
+                            Fee ₹{doc.fee || 0}
+                            {doc.experienceYears != null ? ` • ${doc.experienceYears} yrs exp` : ''}
                           </Text>
                         </View>
                         <StatusBadge
@@ -739,7 +852,6 @@ export default function ClinicManagementScreen() {
                         </View>
                       </View>
 
-                      {/* Existing Schedules List */}
                       <View style={styles.schedulesBox}>
                         <View style={styles.schedulesHeader}>
                           <Text style={styles.schedulesTitle}>
@@ -851,28 +963,21 @@ export default function ClinicManagementScreen() {
                   <Users size={28} color={colors.textMuted} />
                   <Text style={styles.emptyTitle}>No doctors found</Text>
                   <Text style={styles.emptySub}>
-                    Tap "+ Add Doctor" to onboard a new specialist directly into your clinic.
+                    Tap "+ Add Doctor" to onboard a new doctor with photo & credentials.
                   </Text>
                 </View>
               ) : (
                 filteredManageDoctors.map((doc) => (
                   <View key={doc.assignmentId} style={styles.card}>
                     <View style={styles.cardHead}>
-                      <View style={styles.docAvatar}>
-                        <Text style={styles.docAvatarTxt}>
-                          {String(doc.name || 'D')
-                            .replace(/^Dr\.?\s*/i, '')
-                            .charAt(0)
-                            .toUpperCase()}
-                        </Text>
-                      </View>
+                      {renderAvatar(doc)}
                       <View style={{ flex: 1 }}>
                         <Text style={styles.docName}>
                           Dr. {String(doc.name || '').replace(/^Dr\.?\s*/i, '')}
                         </Text>
                         <Text style={styles.docSpec}>{doc.specialization}</Text>
                         <Text style={styles.docMeta}>
-                          {doc.qualifications || 'MBBS'}
+                          {doc.qualifications || 'Credentials pending'}
                           {doc.registrationNumber ? ` • Reg: ${doc.registrationNumber}` : ''}
                         </Text>
                       </View>
@@ -933,7 +1038,7 @@ export default function ClinicManagementScreen() {
             </>
           )}
 
-          {/* ================= SUB-TAB 3: ASSIGN DOCTORS ================= */}
+          {/* ================= SUB-TAB 3: ASSIGN DOCTORS (100% REAL BACKEND) ================= */}
           {activeTab === 'assign' && (
             <>
               <View style={styles.assignModeBar}>
@@ -950,7 +1055,7 @@ export default function ClinicManagementScreen() {
                       assignView === 'wizard' && styles.modePillTxtActive,
                     ]}
                   >
-                    Assign Wizard
+                    Assign Platform Doctor ({availablePlatformDocs.length})
                   </Text>
                 </TouchableOpacity>
                 <TouchableOpacity
@@ -966,7 +1071,7 @@ export default function ClinicManagementScreen() {
                       assignView === 'directory' && styles.modePillTxtActive,
                     ]}
                   >
-                    Assigned Directory ({doctors.length})
+                    Assigned ({doctors.length})
                   </Text>
                 </TouchableOpacity>
               </View>
@@ -988,7 +1093,7 @@ export default function ClinicManagementScreen() {
                             assignStep === s && { color: '#FFFFFF' },
                           ]}
                         >
-                          {s === 1 ? '1. Pick Platform Doctor' : '2. Fee & Schedule'}
+                          {s === 1 ? '1. Pick Verified Doctor' : '2. Clinic Fee & Schedule'}
                         </Text>
                       </View>
                     ))}
@@ -1002,15 +1107,61 @@ export default function ClinicManagementScreen() {
                           style={styles.searchInput}
                           value={assignSearch}
                           onChangeText={setAssignSearch}
-                          placeholder="Search platform doctors by name or specialty..."
+                          placeholder="Search doctors by name, specialty, or Reg No..."
                           placeholderTextColor={colors.textMuted}
                         />
                       </View>
 
+                      {availableSpecFilters.length > 0 && (
+                        <ScrollView
+                          horizontal
+                          showsHorizontalScrollIndicator={false}
+                          contentContainerStyle={{ gap: 6 }}
+                        >
+                          <TouchableOpacity
+                            style={[
+                              styles.specFilterPill,
+                              assignSpecFilter === 'ALL' && styles.specFilterActive,
+                            ]}
+                            onPress={() => setAssignSpecFilter('ALL')}
+                          >
+                            <Text
+                              style={[
+                                styles.specFilterTxt,
+                                assignSpecFilter === 'ALL' && { color: '#FFFFFF' },
+                              ]}
+                            >
+                              All
+                            </Text>
+                          </TouchableOpacity>
+                          {availableSpecFilters.map((sp) => (
+                            <TouchableOpacity
+                              key={sp}
+                              style={[
+                                styles.specFilterPill,
+                                assignSpecFilter === sp && styles.specFilterActive,
+                              ]}
+                              onPress={() => setAssignSpecFilter(sp)}
+                            >
+                              <Text
+                                style={[
+                                  styles.specFilterTxt,
+                                  assignSpecFilter === sp && { color: '#FFFFFF' },
+                                ]}
+                              >
+                                {sp}
+                              </Text>
+                            </TouchableOpacity>
+                          ))}
+                        </ScrollView>
+                      )}
+
                       {availablePlatformDocs.length === 0 ? (
                         <View style={styles.emptyBoxInner}>
+                          <Stethoscope size={24} color={colors.textMuted} />
+                          <Text style={styles.emptyTitle}>No Unassigned Doctors Found</Text>
                           <Text style={styles.emptySub}>
-                            All matching platform doctors are already assigned to your clinic, or search above.
+                            Every matching doctor from the platform directory is already assigned to {clinic?.name || 'this clinic'}. Use "Add / Remove" to onboard a new doctor.
                           </Text>
                         </View>
                       ) : (
@@ -1023,22 +1174,33 @@ export default function ClinicManagementScreen() {
                                 styles.platformDocRow,
                                 picked && styles.platformDocRowActive,
                               ]}
+                              activeOpacity={0.85}
                               onPress={() => {
                                 setSelectedPlatformDoc(gd);
-                                setAssignFee(String(gd.fee || 500));
+                                setAssignFee(gd.fee != null ? String(gd.fee) : '');
                                 setAssignStep(2);
                               }}
                             >
+                              {renderAvatar(gd, 42)}
                               <View style={{ flex: 1 }}>
                                 <Text style={styles.docName}>
                                   Dr. {String(gd.name || '').replace(/^Dr\.?\s*/i, '')}
                                 </Text>
                                 <Text style={styles.docSpec}>{gd.specialization}</Text>
-                                {!!gd.qualifications && (
-                                  <Text style={styles.docMeta}>{gd.qualifications}</Text>
-                                )}
+                                <Text style={styles.docMeta}>
+                                  {gd.registrationNumber ? `Reg: ${gd.registrationNumber}` : 'Platform Registered'}
+                                  {gd.qualifications ? ` • ${gd.qualifications}` : ''}
+                                  {gd.experienceYears != null ? ` • ${gd.experienceYears} yrs` : ''}
+                                </Text>
                               </View>
-                              <ArrowRight size={15} color={colors.forestPrimary} />
+                              <View style={{ alignItems: 'flex-end', gap: 4 }}>
+                                {gd.fee != null && (
+                                  <View style={styles.feeMiniPill}>
+                                    <Text style={styles.feeMiniTxt}>₹{gd.fee}</Text>
+                                  </View>
+                                )}
+                                <ArrowRight size={15} color={colors.forestPrimary} />
+                              </View>
                             </TouchableOpacity>
                           );
                         })
@@ -1047,6 +1209,7 @@ export default function ClinicManagementScreen() {
                   ) : (
                     <View style={{ gap: 12 }}>
                       <View style={styles.pickedBanner}>
+                        {renderAvatar(selectedPlatformDoc, 40)}
                         <View style={{ flex: 1 }}>
                           <Text style={styles.pickedLbl}>SELECTED DOCTOR</Text>
                           <Text style={styles.pickedName}>
@@ -1056,19 +1219,25 @@ export default function ClinicManagementScreen() {
                             {selectedPlatformDoc?.specialization}
                           </Text>
                         </View>
-                        <TouchableOpacity onPress={() => setAssignStep(1)}>
+                        <TouchableOpacity
+                          style={styles.changeBtn}
+                          onPress={() => setAssignStep(1)}
+                        >
+                          <ArrowLeft size={12} color={colors.forestPrimary} />
                           <Text style={styles.changeTxt}>Change</Text>
                         </TouchableOpacity>
                       </View>
 
                       <View style={styles.twoColRow}>
                         <View style={{ flex: 1 }}>
-                          <Text style={styles.fieldLabel}>Consult Fee (₹)</Text>
+                          <Text style={styles.fieldLabel}>Clinic Fee (₹) *</Text>
                           <TextInput
                             style={styles.fieldInput}
                             value={assignFee}
                             onChangeText={setAssignFee}
                             keyboardType="numeric"
+                            placeholder="e.g. 500"
+                            placeholderTextColor={colors.textMuted}
                           />
                         </View>
                         <View style={{ flex: 1 }}>
@@ -1078,12 +1247,14 @@ export default function ClinicManagementScreen() {
                             value={assignCapacity}
                             onChangeText={setAssignCapacity}
                             keyboardType="numeric"
+                            placeholder="25"
+                            placeholderTextColor={colors.textMuted}
                           />
                         </View>
                       </View>
 
                       <View>
-                        <Text style={styles.fieldLabel}>Recurrence</Text>
+                        <Text style={styles.fieldLabel}>Schedule Recurrence</Text>
                         <View style={styles.chipWrap}>
                           {['WEEKLY', 'DAILY'].map((r) => (
                             <TouchableOpacity
@@ -1183,33 +1354,40 @@ export default function ClinicManagementScreen() {
                       style={styles.searchInput}
                       value={directorySearch}
                       onChangeText={setDirectorySearch}
-                      placeholder="Filter assigned directory..."
+                      placeholder="Filter assigned clinic doctors..."
                       placeholderTextColor={colors.textMuted}
                     />
                   </View>
 
-                  {filteredDirectory.map((doc) => (
-                    <View key={doc.assignmentId} style={styles.card}>
-                      <View style={styles.cardHead}>
-                        <View style={{ flex: 1 }}>
-                          <Text style={styles.docName}>
-                            Dr. {String(doc.name || '').replace(/^Dr\.?\s*/i, '')}
-                          </Text>
-                          <Text style={styles.docSpec}>{doc.specialization}</Text>
-                          <Text style={styles.docMeta}>
-                            Fee ₹{doc.fee || 0} • {doc.schedules?.length || 0} active schedule(s)
-                          </Text>
-                        </View>
-                        <TouchableOpacity
-                          style={styles.removeBtn}
-                          onPress={() => handleRemoveDoctor(doc)}
-                        >
-                          <Trash2 size={13} color="#DC2626" />
-                          <Text style={styles.removeBtnTxt}>Unassign</Text>
-                        </TouchableOpacity>
-                      </View>
+                  {filteredDirectory.length === 0 ? (
+                    <View style={styles.emptyCard}>
+                      <Text style={styles.emptySub}>No assigned doctors match your search.</Text>
                     </View>
-                  ))}
+                  ) : (
+                    filteredDirectory.map((doc) => (
+                      <View key={doc.assignmentId} style={styles.card}>
+                        <View style={styles.cardHead}>
+                          {renderAvatar(doc)}
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.docName}>
+                              Dr. {String(doc.name || '').replace(/^Dr\.?\s*/i, '')}
+                            </Text>
+                            <Text style={styles.docSpec}>{doc.specialization}</Text>
+                            <Text style={styles.docMeta}>
+                              Fee ₹{doc.fee || 0} • {doc.schedules?.length || 0} schedule(s)
+                            </Text>
+                          </View>
+                          <TouchableOpacity
+                            style={styles.removeBtn}
+                            onPress={() => handleRemoveDoctor(doc)}
+                          >
+                            <Trash2 size={13} color="#DC2626" />
+                            <Text style={styles.removeBtnTxt}>Unassign</Text>
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+                    ))
+                  )}
                 </View>
               )}
             </>
@@ -1411,7 +1589,7 @@ export default function ClinicManagementScreen() {
         </View>
       </Modal>
 
-      {/* ================= MODAL: ONBOARD NEW DOCTOR ================= */}
+      {/* ================= MODAL: ONBOARD NEW DOCTOR (WITH PHOTO UPLOAD) ================= */}
       <Modal
         visible={showOnboardModal}
         transparent
@@ -1421,20 +1599,77 @@ export default function ClinicManagementScreen() {
         <View style={styles.modalOverlay}>
           <View style={styles.modalSheet}>
             <View style={styles.modalHead}>
-              <Text style={styles.modalTitle}>Onboard New Doctor</Text>
+              <View>
+                <Text style={styles.modalTitle}>Add New Clinic Doctor</Text>
+                <Text style={styles.modalSub}>Register credentials & photo to DB</Text>
+              </View>
               <TouchableOpacity onPress={() => setShowOnboardModal(false)}>
                 <X size={20} color={colors.textSecondary} />
               </TouchableOpacity>
             </View>
 
-            <ScrollView style={{ maxHeight: 450 }} contentContainerStyle={{ gap: 10 }}>
+            <ScrollView style={{ maxHeight: 460 }} contentContainerStyle={{ gap: 11 }}>
+              {/* Profile Photo Upload Card (Webapp ImageDropzone parity) */}
+              <View style={styles.photoPickerBox}>
+                {onboardForm.imageUrl || onboardForm.localImageUri ? (
+                  <Image
+                    source={{ uri: onboardForm.imageUrl || onboardForm.localImageUri }}
+                    style={styles.photoPreview}
+                  />
+                ) : (
+                  <View style={styles.photoPlaceholder}>
+                    <Camera size={22} color={colors.forestPrimary} />
+                  </View>
+                )}
+                <View style={{ flex: 1, gap: 4 }}>
+                  <Text style={styles.photoTitle}>Doctor Profile Photo</Text>
+                  <Text style={styles.photoSub}>
+                    {uploadingPhoto
+                      ? 'Uploading photo to cloud...'
+                      : onboardForm.imageUrl
+                      ? 'Uploaded & ready to save'
+                      : 'Square portrait photo (JPG / PNG)'}
+                  </Text>
+                  <View style={styles.photoBtnRow}>
+                    <TouchableOpacity
+                      style={styles.photoPickBtn}
+                      disabled={uploadingPhoto}
+                      onPress={() => pickDoctorPhoto('onboard')}
+                    >
+                      {uploadingPhoto ? (
+                        <ActivityIndicator size="small" color="#FFFFFF" />
+                      ) : (
+                        <Text style={styles.photoPickTxt}>
+                          {onboardForm.imageUrl ? 'Change Photo' : 'Choose Photo'}
+                        </Text>
+                      )}
+                    </TouchableOpacity>
+                    {(Boolean(onboardForm.imageUrl) || Boolean(onboardForm.localImageUri)) && (
+                      <TouchableOpacity
+                        style={styles.photoClearBtn}
+                        onPress={() =>
+                          setOnboardForm((p) => ({
+                            ...p,
+                            imageUrl: '',
+                            localImageUri: '',
+                          }))
+                        }
+                      >
+                        <Text style={styles.photoClearTxt}>Remove</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                </View>
+              </View>
+
               <View>
                 <Text style={styles.fieldLabel}>Full Name *</Text>
                 <TextInput
                   style={styles.fieldInput}
                   value={onboardForm.fullName}
                   onChangeText={(v) => setOnboardForm((p) => ({ ...p, fullName: v }))}
-                  placeholder="Dr. Ananya Sen"
+                  placeholder="e.g. Dr. Ananya Sen"
+                  placeholderTextColor={colors.textMuted}
                 />
               </View>
 
@@ -1452,22 +1687,24 @@ export default function ClinicManagementScreen() {
                     }
                     keyboardType="phone-pad"
                     placeholder="9876543210"
+                    placeholderTextColor={colors.textMuted}
                   />
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.fieldLabel}>Fee (₹)</Text>
+                  <Text style={styles.fieldLabel}>Consult Fee (₹)</Text>
                   <TextInput
                     style={styles.fieldInput}
                     value={onboardForm.fee}
                     onChangeText={(v) => setOnboardForm((p) => ({ ...p, fee: v }))}
                     keyboardType="numeric"
                     placeholder="500"
+                    placeholderTextColor={colors.textMuted}
                   />
                 </View>
               </View>
 
               <View>
-                <Text style={styles.fieldLabel}>Email</Text>
+                <Text style={styles.fieldLabel}>Email Address</Text>
                 <TextInput
                   style={styles.fieldInput}
                   value={onboardForm.email}
@@ -1475,6 +1712,7 @@ export default function ClinicManagementScreen() {
                   keyboardType="email-address"
                   autoCapitalize="none"
                   placeholder="doctor@clinic.in"
+                  placeholderTextColor={colors.textMuted}
                 />
               </View>
 
@@ -1488,6 +1726,7 @@ export default function ClinicManagementScreen() {
                       setOnboardForm((p) => ({ ...p, qualifications: v }))
                     }
                     placeholder="MBBS, MD"
+                    placeholderTextColor={colors.textMuted}
                   />
                 </View>
                 <View style={{ flex: 1 }}>
@@ -1499,19 +1738,22 @@ export default function ClinicManagementScreen() {
                       setOnboardForm((p) => ({ ...p, experienceYears: v }))
                     }
                     keyboardType="numeric"
+                    placeholder="5"
+                    placeholderTextColor={colors.textMuted}
                   />
                 </View>
               </View>
 
               <View>
-                <Text style={styles.fieldLabel}>Registration Number</Text>
+                <Text style={styles.fieldLabel}>Medical Registration No.</Text>
                 <TextInput
                   style={styles.fieldInput}
                   value={onboardForm.registrationNumber}
                   onChangeText={(v) =>
                     setOnboardForm((p) => ({ ...p, registrationNumber: v }))
                   }
-                  placeholder="WBMC-2021-9876"
+                  placeholder="e.g. WBMC-2021-9876"
+                  placeholderTextColor={colors.textMuted}
                 />
               </View>
 
@@ -1539,22 +1781,24 @@ export default function ClinicManagementScreen() {
                     );
                   })}
                 </View>
-                {specializations.length === 0 && (
-                  <TextInput
-                    style={[styles.fieldInput, { marginTop: 6 }]}
-                    value={onboardForm.customSpec}
-                    onChangeText={(v) =>
-                      setOnboardForm((p) => ({ ...p, customSpec: v }))
-                    }
-                    placeholder="e.g. General Physician"
-                  />
-                )}
+                <TextInput
+                  style={[styles.fieldInput, { marginTop: 8 }]}
+                  value={onboardForm.customSpec}
+                  onChangeText={(v) =>
+                    setOnboardForm((p) => ({ ...p, customSpec: v }))
+                  }
+                  placeholder="Or type specialization (e.g. General Physician)"
+                  placeholderTextColor={colors.textMuted}
+                />
               </View>
             </ScrollView>
 
             <TouchableOpacity
-              style={[styles.primarySaveBtn, onboardSaving && { opacity: 0.6 }]}
-              disabled={onboardSaving}
+              style={[
+                styles.primarySaveBtn,
+                (onboardSaving || uploadingPhoto) && { opacity: 0.6 },
+              ]}
+              disabled={onboardSaving || uploadingPhoto}
               onPress={handleOnboardDoctor}
             >
               {onboardSaving ? (
@@ -1562,13 +1806,13 @@ export default function ClinicManagementScreen() {
               ) : (
                 <UserPlus size={15} color="#FFFFFF" />
               )}
-              <Text style={styles.primarySaveTxt}>Onboard & Assign to Clinic</Text>
+              <Text style={styles.primarySaveTxt}>Onboard & Save to Clinic</Text>
             </TouchableOpacity>
           </View>
         </View>
       </Modal>
 
-      {/* ================= MODAL: EDIT DOCTOR ================= */}
+      {/* ================= MODAL: EDIT DOCTOR (WITH PHOTO UPLOAD) ================= */}
       <Modal
         visible={Boolean(editDoctor)}
         transparent
@@ -1584,7 +1828,35 @@ export default function ClinicManagementScreen() {
               </TouchableOpacity>
             </View>
 
-            <ScrollView style={{ maxHeight: 430 }} contentContainerStyle={{ gap: 10 }}>
+            <ScrollView style={{ maxHeight: 450 }} contentContainerStyle={{ gap: 11 }}>
+              <View style={styles.photoPickerBox}>
+                {editForm.imageUrl || editForm.localImageUri ? (
+                  <Image
+                    source={{ uri: editForm.imageUrl || editForm.localImageUri }}
+                    style={styles.photoPreview}
+                  />
+                ) : (
+                  <View style={styles.photoPlaceholder}>
+                    <Camera size={22} color={colors.forestPrimary} />
+                  </View>
+                )}
+                <View style={{ flex: 1, gap: 4 }}>
+                  <Text style={styles.photoTitle}>Profile Photo</Text>
+                  <Text style={styles.photoSub}>
+                    {uploadingPhoto ? 'Uploading photo...' : 'Update doctor portrait'}
+                  </Text>
+                  <TouchableOpacity
+                    style={[styles.photoPickBtn, { alignSelf: 'flex-start' }]}
+                    disabled={uploadingPhoto}
+                    onPress={() => pickDoctorPhoto('edit')}
+                  >
+                    <Text style={styles.photoPickTxt}>
+                      {editForm.imageUrl ? 'Change Photo' : 'Choose Photo'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+
               <View>
                 <Text style={styles.fieldLabel}>Full Name *</Text>
                 <TextInput
@@ -1686,14 +1958,17 @@ export default function ClinicManagementScreen() {
             </ScrollView>
 
             <TouchableOpacity
-              style={[styles.primarySaveBtn, editSaving && { opacity: 0.6 }]}
-              disabled={editSaving}
+              style={[
+                styles.primarySaveBtn,
+                (editSaving || uploadingPhoto) && { opacity: 0.6 },
+              ]}
+              disabled={editSaving || uploadingPhoto}
               onPress={handleSaveEditDoctor}
             >
               {editSaving ? (
                 <ActivityIndicator size="small" color="#FFFFFF" />
               ) : (
-                <CheckCircle2 size={15} color="#FFFFFF" />
+                <Check size={15} color="#FFFFFF" />
               )}
               <Text style={styles.primarySaveTxt}>Save Changes</Text>
             </TouchableOpacity>
@@ -1719,7 +1994,7 @@ const styles = StyleSheet.create({
     padding: 16,
     overflow: 'hidden',
     position: 'relative',
-    gap: 6,
+    gap: 5,
   },
   heroGlow: {
     position: 'absolute',
@@ -1734,15 +2009,21 @@ const styles = StyleSheet.create({
   heroOverline: { fontSize: 9.5, fontWeight: '800', color: '#A7F3D0', letterSpacing: 1 },
   heroTitle: { fontSize: 18, fontWeight: '800', color: '#FFFFFF' },
   heroSub: { fontSize: 11.5, color: '#D1FAE5' },
-  subTabsRow: { gap: 8, marginTop: 8 },
+  subTabsGrid: {
+    flexDirection: 'row',
+    gap: 6,
+    marginTop: 10,
+  },
   subTabBtn: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    justifyContent: 'center',
+    gap: 4,
     backgroundColor: 'rgba(255,255,255,0.12)',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 12,
+    paddingHorizontal: 6,
+    paddingVertical: 9,
+    borderRadius: 11,
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.14)',
   },
@@ -1750,7 +2031,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#6EE7B7',
     borderColor: '#6EE7B7',
   },
-  subTabTxt: { fontSize: 11.5, fontWeight: '700', color: '#D1FAE5' },
+  subTabTxt: { fontSize: 11, fontWeight: '700', color: '#D1FAE5' },
   subTabTxtActive: { color: colors.forestDark, fontWeight: '800' },
   content: { padding: 16, paddingBottom: 34, gap: 12 },
   card: {
@@ -1763,12 +2044,11 @@ const styles = StyleSheet.create({
   },
   cardHead: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   docAvatar: {
-    width: 42,
-    height: 42,
-    borderRadius: 13,
     backgroundColor: colors.mintLight,
     alignItems: 'center',
     justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
   },
   docAvatarTxt: { fontSize: 16, fontWeight: '800', color: colors.forestDark },
   docName: { fontSize: 15, fontWeight: '800', color: colors.textMain },
@@ -1925,7 +2205,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   modePillActive: { backgroundColor: colors.forestDark },
-  modePillTxt: { fontSize: 12, fontWeight: '700', color: colors.textSecondary },
+  modePillTxt: { fontSize: 11.5, fontWeight: '700', color: colors.textSecondary },
   modePillTxtActive: { color: '#FFFFFF', fontWeight: '800' },
   wizardStepsHeader: { flexDirection: 'row', gap: 8 },
   wizStepChip: {
@@ -1938,25 +2218,48 @@ const styles = StyleSheet.create({
   },
   wizStepActive: { backgroundColor: colors.forestPrimary },
   wizStepTxt: { fontSize: 11, fontWeight: '800', color: colors.textSecondary },
+  specFilterPill: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 14,
+    backgroundColor: colors.surfaceWarm,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
+  },
+  specFilterActive: {
+    backgroundColor: colors.forestDark,
+    borderColor: colors.forestDark,
+  },
+  specFilterTxt: { fontSize: 11, fontWeight: '700', color: colors.textSecondary },
   platformDocRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
     backgroundColor: colors.surfaceWarm,
     padding: 12,
-    borderRadius: 13,
-    borderWidth: 1,
+    borderRadius: 14,
+    borderWidth: 1.5,
     borderColor: colors.borderSubtle,
   },
   platformDocRowActive: {
     borderColor: colors.forestPrimary,
     backgroundColor: '#ECFDF5',
   },
+  feeMiniPill: {
+    backgroundColor: colors.surfacePure,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 7,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
+  },
+  feeMiniTxt: { fontSize: 11, fontWeight: '800', color: colors.textMain },
   pickedBanner: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 10,
     backgroundColor: '#ECFDF5',
-    borderRadius: 12,
+    borderRadius: 13,
     padding: 12,
     borderWidth: 1,
     borderColor: '#A7F3D0',
@@ -1964,7 +2267,18 @@ const styles = StyleSheet.create({
   pickedLbl: { fontSize: 9.5, fontWeight: '800', color: '#065F46' },
   pickedName: { fontSize: 14.5, fontWeight: '800', color: colors.textMain },
   pickedSpec: { fontSize: 11.5, color: colors.forestPrimary, fontWeight: '600' },
-  changeTxt: { fontSize: 12, fontWeight: '800', color: colors.forestPrimary },
+  changeBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+  },
+  changeTxt: { fontSize: 11.5, fontWeight: '800', color: colors.forestPrimary },
   emptyCard: {
     backgroundColor: colors.surfacePure,
     borderRadius: 18,
@@ -1974,9 +2288,9 @@ const styles = StyleSheet.create({
     borderColor: colors.borderSubtle,
     gap: 6,
   },
-  emptyBoxInner: { padding: 18, alignItems: 'center' },
+  emptyBoxInner: { padding: 20, alignItems: 'center', gap: 6 },
   emptyTitle: { fontSize: 14.5, fontWeight: '800', color: colors.textMain },
-  emptySub: { fontSize: 12, color: colors.textMuted, textAlign: 'center' },
+  emptySub: { fontSize: 12, color: colors.textMuted, textAlign: 'center', lineHeight: 17 },
   modalOverlay: {
     flex: 1,
     backgroundColor: 'rgba(9, 47, 37, 0.52)',
@@ -1988,11 +2302,54 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 24,
     padding: 18,
     gap: 12,
-    maxHeight: '88%',
+    maxHeight: '90%',
   },
   modalHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   modalTitle: { fontSize: 16.5, fontWeight: '800', color: colors.textMain },
   modalSub: { fontSize: 12, color: colors.forestPrimary, fontWeight: '700' },
+  photoPickerBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: colors.surfaceWarm,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: '#A7F3D0',
+    borderRadius: 16,
+    padding: 12,
+  },
+  photoPreview: {
+    width: 64,
+    height: 64,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
+  },
+  photoPlaceholder: {
+    width: 64,
+    height: 64,
+    borderRadius: 16,
+    backgroundColor: colors.mintLight,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  photoTitle: { fontSize: 13, fontWeight: '800', color: colors.textMain },
+  photoSub: { fontSize: 11, color: colors.textMuted },
+  photoBtnRow: { flexDirection: 'row', gap: 8, marginTop: 4 },
+  photoPickBtn: {
+    backgroundColor: colors.forestDark,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 9,
+  },
+  photoPickTxt: { fontSize: 11.5, fontWeight: '800', color: '#FFFFFF' },
+  photoClearBtn: {
+    backgroundColor: '#FEE2E2',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 9,
+  },
+  photoClearTxt: { fontSize: 11.5, fontWeight: '800', color: '#DC2626' },
   fieldLabel: { fontSize: 11.5, fontWeight: '700', color: colors.textSecondary, marginBottom: 4 },
   fieldInput: {
     backgroundColor: colors.surfaceWarm,

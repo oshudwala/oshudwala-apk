@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useMemo, useEffect } from 'react';
+import React, { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -72,17 +72,19 @@ export default function ClinicLiveQueueScreen() {
   const { pdId } = useLocalSearchParams();
   const { rawRole } = useAuthStore();
 
-  const [clinic, setClinic] = useState(null);
-  const [doctors, setDoctors] = useState([]);
-  const [appointments, setAppointments] = useState([]);
+  const initialSnap = clinicWorkspaceApi.getCachedSnapshot(getTodayIso());
+  const [clinic, setClinic] = useState(initialSnap.clinic);
+  const [doctors, setDoctors] = useState(initialSnap.doctors);
+  const [appointments, setAppointments] = useState(initialSnap.appointments);
   const [selectedDate, setSelectedDate] = useState(getTodayIso());
   const [selectedDoctorId, setSelectedDoctorId] = useState('');
   const [filterTab, setFilterTab] = useState('ALL');
   const [sessionFilter, setSessionFilter] = useState('ALL');
   const [queueState, setQueueState] = useState('OPEN'); // OPEN | PAUSED | CLOSED
 
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!initialSnap.clinic && initialSnap.doctors.length === 0);
   const [refreshing, setRefreshing] = useState(false);
+  const hasLoadedOnceRef = useRef(Boolean(initialSnap.clinic));
   const [busyId, setBusyId] = useState('');
   const [startingChamber, setStartingChamber] = useState(false);
   const [togglingQueueState, setTogglingQueueState] = useState(false);
@@ -101,24 +103,22 @@ export default function ClinicLiveQueueScreen() {
   const loadQueueData = useCallback(
     async (isRefresh = false) => {
       if (isRefresh) setRefreshing(true);
-      else setLoading(true);
+      else if (!hasLoadedOnceRef.current) setLoading(true);
       try {
-        const myClinic = await clinicWorkspaceApi.getMyClinic().catch(() => null);
-        setClinic(myClinic);
+        const myClinic = await clinicWorkspaceApi.getMyClinic(isRefresh).catch(() => null);
+        if (myClinic) setClinic(myClinic);
 
-        const docs = await clinicWorkspaceApi
-          .getClinicDoctors(myClinic?.id, rawRole, true)
-          .catch(() => []);
+        const [docs, appts] = await Promise.all([
+          clinicWorkspaceApi
+            .getClinicDoctors(myClinic?.id, rawRole, false, isRefresh)
+            .catch(() => []),
+          clinicWorkspaceApi
+            .getAllClinicAppointments([], selectedDate, isRefresh)
+            .catch(() => []),
+        ]);
         setDoctors(docs);
-
-        if (docs.length > 0) {
-          const appts = await clinicWorkspaceApi
-            .getAllClinicAppointments(docs, selectedDate)
-            .catch(() => []);
-          setAppointments(appts);
-        } else {
-          setAppointments([]);
-        }
+        setAppointments(appts);
+        hasLoadedOnceRef.current = true;
       } catch (err) {
         console.warn('Clinic queue load error:', err);
       } finally {

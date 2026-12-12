@@ -1,11 +1,12 @@
 import React, { useState, useCallback } from 'react';
 import { View, ScrollView, StyleSheet, RefreshControl, Alert } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
-import { useRouter } from 'expo-router';
+import { useRouter, useFocusEffect } from 'expo-router';
 import colors from '../../src/theme/colors';
 import RiderHeader from '../../src/components/rider/RiderHeader';
 import RiderProfileSection from '../../src/components/profile/RiderProfileSection';
 import useAuthStore from '../../src/store/useAuthStore';
+import { resetStackAndNavigate } from '../../src/utils/roleSecurity';
 
 export default function RiderProfileScreen() {
   const router = useRouter();
@@ -20,6 +21,13 @@ export default function RiderProfileScreen() {
     setRefreshing(false);
   }, [refreshUserProfile]);
 
+  useFocusEffect(
+    useCallback(() => {
+      refreshUserProfile().catch(() => {});
+      setRefreshSignal((s) => s + 1);
+    }, [refreshUserProfile])
+  );
+
   const handleLogout = () => {
     Alert.alert('Sign Out', 'Are you sure you want to sign out from the Rider App?', [
       { text: 'Cancel', style: 'cancel' },
@@ -28,7 +36,7 @@ export default function RiderProfileScreen() {
         style: 'destructive',
         onPress: async () => {
           await logout();
-          router.replace('/(auth)/login');
+          resetStackAndNavigate(router, '/(auth)/login');
         },
       },
     ]);

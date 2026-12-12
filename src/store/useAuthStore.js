@@ -4,6 +4,7 @@ import { userApi } from '../services/api/user.api';
 import { notificationApi } from '../services/api/notification.api';
 import apiClient, { storage, STORAGE_KEYS, subscribeToSessionExpiry } from '../services/api/client';
 import ROLES, { normalizeRole } from '../constants/roles';
+import { clearAllSessionCaches } from './sessionCleanup';
 
 /**
  * Dynamically distinguish between Pharmacy and Clinic accounts by inspecting /pharmacies/my
@@ -38,12 +39,20 @@ const resolveClinicOrPharmacyRole = async (baseRole) => {
  * Sync full backend user profile in the background without blocking login navigation.
  */
 const hydrateProfileInBackground = async (set, get, baseRole) => {
+  const startToken = get().token;
+  const startUserId = get().user?.id;
+  if (!startToken) return;
   try {
     const profile = await userApi.getProfile();
     if (!profile) return;
+    if (!get().isAuthenticated || get().token !== startToken) return;
+    if (startUserId && profile.id && startUserId !== profile.id) return;
+
     const effectiveRole = await resolveClinicOrPharmacyRole(
       profile.role?.name || profile.role || baseRole || get().role
     );
+    if (!get().isAuthenticated || get().token !== startToken) return;
+
     const current = get().user || {};
     const updatedUser = {
       ...current,
@@ -139,6 +148,7 @@ export const useAuthStore = create((set, get) => ({
   verifyLoginOtp: async ({ phone, otp }) => {
     set({ isLoading: true });
     try {
+      await clearAllSessionCaches();
       const res = await authService.verifyLoginOtp({ phone, otp });
       const userRole = normalizeRole(res.user?.role || ROLES.PATIENT);
 
@@ -171,6 +181,7 @@ export const useAuthStore = create((set, get) => ({
   registerWithOtp: async ({ fullName, phone, email, otp, password }) => {
     set({ isLoading: true });
     try {
+      await clearAllSessionCaches();
       const res = await authService.registerWithOtp({ fullName, phone, email, otp, password });
       const userRole = normalizeRole(res.user?.role || ROLES.PATIENT);
 
@@ -194,6 +205,7 @@ export const useAuthStore = create((set, get) => ({
   login: async ({ email, identifier, password }) => {
     set({ isLoading: true });
     try {
+      await clearAllSessionCaches();
       const res = await authService.login({ email, identifier, password });
       const effectiveRole = await resolveClinicOrPharmacyRole(res.user?.role || ROLES.PATIENT);
       const resolvedUser = {
@@ -228,6 +240,7 @@ export const useAuthStore = create((set, get) => ({
   register: async (registerData) => {
     set({ isLoading: true });
     try {
+      await clearAllSessionCaches();
       const res = await authService.register(registerData);
       const userRole = normalizeRole(res.user?.role || ROLES.PATIENT);
 
@@ -266,10 +279,16 @@ export const useAuthStore = create((set, get) => ({
           fullName: profile.fullName,
           email: profile.email,
           phone: profile.phone,
+          avatar: profile.avatar || profile.avatarUrl || current.avatar || null,
+          avatarUrl: profile.avatarUrl || profile.avatar || current.avatarUrl || null,
           referralCode: profile.referralCode ?? current.referralCode ?? null,
           coinAccount: profile.coinAccount ?? current.coinAccount ?? null,
           role: effectiveRole,
           patientProfile: profile.patientProfile,
+          riderProfile: profile.riderProfile ?? current.riderProfile ?? null,
+          zone: profile.zone ?? current.zone ?? null,
+          address: profile.address ?? current.address ?? null,
+          upiId: profile.upiId ?? current.upiId ?? null,
         };
         set({ user: updatedUser, role: effectiveRole });
         await storage.setItem(STORAGE_KEYS.USER, JSON.stringify(updatedUser));
@@ -297,7 +316,13 @@ export const useAuthStore = create((set, get) => ({
         name: updated.fullName || current.name,
         fullName: updated.fullName || current.fullName,
         email: updated.email ?? current.email,
+        avatar: updated.avatar || updated.avatarUrl || current.avatar || null,
+        avatarUrl: updated.avatarUrl || updated.avatar || current.avatarUrl || null,
         patientProfile: updated.patientProfile || current.patientProfile,
+        riderProfile: updated.riderProfile || current.riderProfile,
+        zone: updated.zone ?? current.zone ?? null,
+        address: updated.address ?? current.address ?? null,
+        upiId: updated.upiId ?? current.upiId ?? null,
       };
       set({
         user: nextUser,
@@ -318,6 +343,7 @@ export const useAuthStore = create((set, get) => ({
       console.warn('Logout warning:', err.message);
     } finally {
       await storage.clearSession();
+      await clearAllSessionCaches();
       set({
         user: null,
         token: null,
@@ -330,6 +356,7 @@ export const useAuthStore = create((set, get) => ({
 
 // Auto logout on session expiry event
 subscribeToSessionExpiry(() => {
+  clearAllSessionCaches().catch(() => {});
   useAuthStore.setState({
     user: null,
     token: null,

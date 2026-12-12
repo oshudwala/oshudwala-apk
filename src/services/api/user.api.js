@@ -22,10 +22,16 @@ export const userApi = {
           fullName: profile.fullName,
           phone: profile.phone,
           email: profile.email,
+          avatar: profile.avatar || profile.avatarUrl || existingUser.avatar || null,
+          avatarUrl: profile.avatarUrl || profile.avatar || existingUser.avatarUrl || null,
           role: profile.role?.name || profile.role || existingUser.role,
           referralCode: profile.referralCode ?? existingUser.referralCode ?? null,
           coinAccount: profile.coinAccount ?? existingUser.coinAccount ?? null,
           patientProfile: profile.patientProfile,
+          riderProfile: profile.riderProfile ?? existingUser.riderProfile ?? null,
+          zone: profile.zone ?? existingUser.zone ?? null,
+          address: profile.address ?? existingUser.address ?? null,
+          upiId: profile.upiId ?? existingUser.upiId ?? null,
         })
       );
     }
@@ -51,7 +57,13 @@ export const userApi = {
           ...existingUser,
           fullName: updated.fullName ?? existingUser.fullName,
           email: updated.email ?? existingUser.email,
+          avatar: updated.avatar || updated.avatarUrl || existingUser.avatar || null,
+          avatarUrl: updated.avatarUrl || updated.avatar || existingUser.avatarUrl || null,
           patientProfile: updated.patientProfile ?? existingUser.patientProfile,
+          riderProfile: updated.riderProfile ?? existingUser.riderProfile ?? null,
+          zone: updated.zone ?? existingUser.zone ?? null,
+          address: updated.address ?? existingUser.address ?? null,
+          upiId: updated.upiId ?? existingUser.upiId ?? null,
         })
       );
     }

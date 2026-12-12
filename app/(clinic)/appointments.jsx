@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -66,13 +66,14 @@ const getTomorrowIso = () => {
 export default function ClinicAppointmentsScreen() {
   const { rawRole } = useAuthStore();
 
-  const [clinic, setClinic] = useState(null);
-  const [doctors, setDoctors] = useState([]);
-  const [items, setItems] = useState([]);
+  const initialSnap = clinicWorkspaceApi.getCachedSnapshot(getTodayIso());
+  const [clinic, setClinic] = useState(initialSnap.clinic);
+  const [doctors, setDoctors] = useState(initialSnap.doctors);
+  const [items, setItems] = useState(initialSnap.appointments);
   const [pagination, setPagination] = useState({
     page: 1,
     limit: 20,
-    total: 0,
+    total: initialSnap.appointments?.length || 0,
     totalPages: 1,
   });
 
@@ -86,10 +87,11 @@ export default function ClinicAppointmentsScreen() {
   const [page, setPage] = useState(1);
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
 
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!initialSnap.clinic && items.length === 0);
   const [refreshing, setRefreshing] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [busyId, setBusyId] = useState('');
+  const hasLoadedOnceRef = useRef(Boolean(initialSnap.clinic));
 
   const [cancelModalAppt, setCancelModalAppt] = useState(null);
   const [cancelReason, setCancelReason] = useState(QUEUE_CANCEL_REASONS[0]);
@@ -99,29 +101,29 @@ export default function ClinicAppointmentsScreen() {
   const loadAppointments = useCallback(
     async (targetPage = page, isRefresh = false) => {
       if (isRefresh) setRefreshing(true);
-      else setLoading(true);
+      else if (!hasLoadedOnceRef.current) setLoading(true);
       try {
-        const [myClinic, docs] = await Promise.all([
-          clinicWorkspaceApi.getMyClinic().catch(() => null),
-          clinicWorkspaceApi.getClinicDoctors(null, rawRole, false).catch(() => []),
+        const [myClinic, docs, res] = await Promise.all([
+          clinicWorkspaceApi.getMyClinic(isRefresh).catch(() => null),
+          clinicWorkspaceApi.getClinicDoctors(null, rawRole, false, isRefresh).catch(() => []),
+          clinicWorkspaceApi.listAllAppointments({
+            page: targetPage,
+            limit: 20,
+            search: search.trim(),
+            date: dateFilter,
+            dateFrom: dateFrom.trim(),
+            dateTo: dateTo.trim(),
+            pharmacyDoctorId: doctorFilter,
+            status: statusFilter,
+          }),
         ]);
-        setClinic(myClinic);
+        if (myClinic) setClinic(myClinic);
         setDoctors(docs);
-
-        const res = await clinicWorkspaceApi.listAllAppointments({
-          page: targetPage,
-          limit: 20,
-          search: search.trim(),
-          date: dateFilter,
-          dateFrom: dateFrom.trim(),
-          dateTo: dateTo.trim(),
-          pharmacyDoctorId: doctorFilter,
-          status: statusFilter,
-        });
         setItems(res.items || []);
         setPagination(
           res.pagination || { page: targetPage, limit: 20, total: 0, totalPages: 1 }
         );
+        hasLoadedOnceRef.current = true;
       } catch (err) {
         console.warn('Appointments load error:', err);
       } finally {
@@ -151,7 +153,7 @@ export default function ClinicAppointmentsScreen() {
   const handleExportCsv = async (all = false) => {
     setExporting(true);
     try {
-      await clinicWorkspaceApi.exportAppointmentsCsv(
+      const result = await clinicWorkspaceApi.exportAppointmentsCsv(
         all
           ? {}
           : {
@@ -162,6 +164,10 @@ export default function ClinicAppointmentsScreen() {
               pharmacyDoctorId: doctorFilter,
               status: statusFilter,
             }
+      );
+      Alert.alert(
+        'CSV Exported',
+        `${result.fileName || 'appointments.csv'} ready (${result.rowCount ?? 0} row(s)).`
       );
     } catch (err) {
       Alert.alert(
@@ -244,7 +250,7 @@ export default function ClinicAppointmentsScreen() {
       />
 
       <View style={styles.topControls}>
-        {/* Hero Bar */}
+        {/* Hero Bar + Direct CSV Export Buttons matching Webapp */}
         <View style={styles.heroCard}>
           <View style={styles.heroGlow} />
           <View style={styles.heroTop}>
@@ -256,25 +262,38 @@ export default function ClinicAppointmentsScreen() {
                 {Math.max(1, pagination.totalPages || 1)}
               </Text>
             </View>
-            <View style={styles.heroBtns}>
-              <TouchableOpacity
-                style={styles.heroIconBtn}
-                onPress={() => handleExportCsv(false)}
-                disabled={exporting}
-              >
-                {exporting ? (
-                  <ActivityIndicator size="small" color="#A7F3D0" />
-                ) : (
-                  <Download size={15} color="#A7F3D0" />
-                )}
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={styles.heroIconBtn}
-                onPress={() => loadAppointments(page, true)}
-              >
-                <RefreshCw size={15} color="#A7F3D0" />
-              </TouchableOpacity>
-            </View>
+            <TouchableOpacity
+              style={styles.heroIconBtn}
+              onPress={() => loadAppointments(page, true)}
+            >
+              <RefreshCw size={15} color="#A7F3D0" />
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.csvActionsRow}>
+            <TouchableOpacity
+              style={[styles.csvPrimaryBtn, exporting && { opacity: 0.6 }]}
+              onPress={() => handleExportCsv(false)}
+              disabled={exporting}
+              activeOpacity={0.85}
+            >
+              {exporting ? (
+                <ActivityIndicator size="small" color={colors.forestDark} />
+              ) : (
+                <Download size={13} color={colors.forestDark} />
+              )}
+              <Text style={styles.csvPrimaryTxt}>Export Filtered CSV</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.csvSecondaryBtn, exporting && { opacity: 0.6 }]}
+              onPress={() => handleExportCsv(true)}
+              disabled={exporting}
+              activeOpacity={0.85}
+            >
+              <Download size={13} color="#FFFFFF" />
+              <Text style={styles.csvSecondaryTxt}>Export All CSV</Text>
+            </TouchableOpacity>
           </View>
         </View>
 
@@ -456,20 +475,12 @@ export default function ClinicAppointmentsScreen() {
               >
                 <Text style={styles.clearBtnTxt}>Clear All Filters</Text>
               </TouchableOpacity>
-              <TouchableOpacity
-                style={styles.exportAllBtn}
-                onPress={() => handleExportCsv(true)}
-                disabled={exporting}
-              >
-                <Download size={12} color={colors.forestDark} />
-                <Text style={styles.exportAllTxt}>Export All CSV</Text>
-              </TouchableOpacity>
             </View>
           </View>
         )}
       </View>
 
-      {loading && !refreshing ? (
+      {loading && !refreshing && items.length === 0 ? (
         <View style={styles.center}>
           <ActivityIndicator size="large" color={colors.forestPrimary} />
           <Text style={styles.loadingTxt}>Fetching clinic appointments...</Text>
@@ -734,6 +745,7 @@ const styles = StyleSheet.create({
     padding: 15,
     overflow: 'hidden',
     position: 'relative',
+    gap: 10,
   },
   heroGlow: {
     position: 'absolute',
@@ -749,7 +761,6 @@ const styles = StyleSheet.create({
   heroOverline: { fontSize: 9.5, fontWeight: '800', color: '#A7F3D0', letterSpacing: 1 },
   heroTitle: { fontSize: 17.5, fontWeight: '800', color: '#FFFFFF', marginTop: 2 },
   heroSub: { fontSize: 11.5, color: '#D1FAE5', marginTop: 2 },
-  heroBtns: { flexDirection: 'row', gap: 6 },
   heroIconBtn: {
     width: 34,
     height: 34,
@@ -758,6 +769,31 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  csvActionsRow: { flexDirection: 'row', gap: 8 },
+  csvPrimaryBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#6EE7B7',
+    paddingVertical: 9,
+    borderRadius: 11,
+  },
+  csvPrimaryTxt: { fontSize: 11.5, fontWeight: '800', color: colors.forestDark },
+  csvSecondaryBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    paddingVertical: 9,
+    borderRadius: 11,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.16)',
+  },
+  csvSecondaryTxt: { fontSize: 11.5, fontWeight: '800', color: '#FFFFFF' },
   searchRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
   searchBox: {
     flex: 1,
@@ -820,19 +856,9 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     color: colors.textMain,
   },
-  advFooterRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 },
-  clearBtn: { paddingHorizontal: 10, paddingVertical: 6 },
+  advFooterRow: { flexDirection: 'row', justifyContent: 'flex-end', marginTop: 2 },
+  clearBtn: { paddingHorizontal: 10, paddingVertical: 5 },
   clearBtnTxt: { fontSize: 11.5, fontWeight: '800', color: '#DC2626' },
-  exportAllBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: colors.mintLight,
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-    borderRadius: 9,
-  },
-  exportAllTxt: { fontSize: 11.5, fontWeight: '800', color: colors.forestDark },
   listContent: { padding: 16, paddingBottom: 34, gap: 11 },
   emptyCard: {
     backgroundColor: colors.surfacePure,
