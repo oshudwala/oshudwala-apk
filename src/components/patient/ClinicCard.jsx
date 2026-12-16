@@ -1,10 +1,11 @@
 import React from 'react';
 import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
-import { Star, MapPin, Building2, ArrowRight } from 'lucide-react-native';
+import { Star, MapPin, Phone, Building2, ArrowRight } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 import colors from '../../theme/colors';
 import useLanguageStore from '../../store/useLanguageStore';
 import TopCropImage from '../common/TopCropImage';
+import { openClinicCall, openClinicMap } from '../../utils/clinicActions';
 
 export const ClinicCard = ({ clinic, cardWidth, onSelect }) => {
   const router = useRouter();
@@ -69,13 +70,6 @@ export const ClinicCard = ({ clinic, cardWidth, onSelect }) => {
           {clinic.name}
         </Text>
 
-        <View style={styles.addressRow}>
-          <MapPin size={12} color={colors.forestPrimary} />
-          <Text style={styles.addressTxt} numberOfLines={1}>
-            {clinic.address || [clinic.area, clinic.city].filter(Boolean).join(', ')}
-          </Text>
-        </View>
-
         <View style={styles.ratingRow}>
           <View style={styles.starRow}>
             <Star size={12} color="#F59E0B" fill="#F59E0B" />
@@ -91,6 +85,27 @@ export const ClinicCard = ({ clinic, cardWidth, onSelect }) => {
           </View>
         </View>
       </TouchableOpacity>
+
+      {/* Direct Call & Map Buttons (replaces plain address/phone text) */}
+      <View style={styles.quickActionsRow}>
+        <TouchableOpacity
+          activeOpacity={0.85}
+          onPress={() => openClinicCall(clinic)}
+          style={[styles.quickBtn, styles.callBtn]}
+        >
+          <Phone size={12} color={colors.forestPrimary} />
+          <Text style={styles.callBtnTxt}>{t('call', 'Call')}</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          activeOpacity={0.85}
+          onPress={() => openClinicMap(clinic)}
+          style={[styles.quickBtn, styles.mapBtn]}
+        >
+          <MapPin size={12} color="#0369A1" />
+          <Text style={styles.mapBtnTxt}>{t('map', 'Map')}</Text>
+        </TouchableOpacity>
+      </View>
 
       <TouchableOpacity
         activeOpacity={0.88}
@@ -244,8 +259,42 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#047857',
   },
+  quickActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 9,
+  },
+  quickBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingVertical: 7,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  callBtn: {
+    backgroundColor: '#ECFDF5',
+    borderColor: '#A7F3D0',
+  },
+  callBtnTxt: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: colors.forestDark,
+  },
+  mapBtn: {
+    backgroundColor: '#F0F9FF',
+    borderColor: '#BAE6FD',
+  },
+  mapBtnTxt: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#0369A1',
+  },
   ctaBtn: {
-    marginTop: 10,
+    marginTop: 8,
     backgroundColor: colors.forestPrimary,
     paddingVertical: 9,
     paddingHorizontal: 12,

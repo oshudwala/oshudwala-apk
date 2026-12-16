@@ -20,14 +20,17 @@ import {
   Tag,
   ArrowRight,
   ShieldCheck,
+  LogIn,
 } from 'lucide-react-native';
 import colors from '../src/theme/colors';
 import Header from '../src/components/common/Header';
 import useCartStore from '../src/store/useCartStore';
+import useAuthStore from '../src/store/useAuthStore';
 
 export default function CartScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const { isAuthenticated } = useAuthStore();
   const {
     items,
     updateQuantity,
@@ -45,15 +48,22 @@ export default function CartScreen() {
   const [inputCoupon, setInputCoupon] = useState('');
 
   useEffect(() => {
-    if (typeof fetchCart === 'function') {
+    if (isAuthenticated && typeof fetchCart === 'function') {
       fetchCart();
     }
-  }, []);
+  }, [isAuthenticated, fetchCart]);
 
   const subtotal = getSubtotal();
   const total = getTotal();
 
   const handleApplyCoupon = async () => {
+    if (!isAuthenticated) {
+      Alert.alert('Sign In Required', 'Please sign in to apply promo codes and place your order.', [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Sign In', onPress: () => router.push('/(auth)/login') },
+      ]);
+      return;
+    }
     if (!inputCoupon.trim()) return;
     const res = await applyCoupon(inputCoupon);
     if (res.success) {
@@ -100,7 +110,7 @@ export default function CartScreen() {
                     <Text style={styles.itemName}>{item.name}</Text>
                     <Text style={styles.itemUnit}>{item.unit}</Text>
                     <Text style={styles.itemPrice}>
-                      â‚¹{item.discountPrice || item.price} each
+                      ₹{item.discountPrice || item.price} each
                     </Text>
                   </View>
 
@@ -125,7 +135,7 @@ export default function CartScreen() {
                   </View>
 
                   <Text style={styles.itemRowTotal}>
-                    â‚¹{(item.discountPrice || item.price) * item.quantity}
+                    ₹{(item.discountPrice || item.price) * item.quantity}
                   </Text>
                 </View>
               ))}
@@ -150,7 +160,7 @@ export default function CartScreen() {
 
               {couponCode ? (
                 <View style={styles.appliedRow}>
-                  <Text style={styles.appliedText}>Promo code '{couponCode}' applied (-â‚¹{discountAmount})</Text>
+                  <Text style={styles.appliedText}>Promo code '{couponCode}' applied (-₹{discountAmount})</Text>
                   <TouchableOpacity onPress={removeCoupon}>
                     <Text style={styles.removeCouponText}>Remove</Text>
                   </TouchableOpacity>
@@ -163,11 +173,11 @@ export default function CartScreen() {
               <Text style={styles.summaryTitle}>Bill Summary</Text>
               <View style={styles.summaryRow}>
                 <Text style={styles.summaryLabel}>Subtotal</Text>
-                <Text style={styles.summaryVal}>â‚¹{subtotal}</Text>
+                <Text style={styles.summaryVal}>₹{subtotal}</Text>
               </View>
               <View style={styles.summaryRow}>
                 <Text style={styles.summaryLabel}>Delivery Fee</Text>
-                <Text style={styles.summaryVal}>â‚¹{deliveryFee}</Text>
+                <Text style={styles.summaryVal}>₹{deliveryFee}</Text>
               </View>
               {discountAmount > 0 && (
                 <View style={styles.summaryRow}>
@@ -175,35 +185,48 @@ export default function CartScreen() {
                     Promo Discount
                   </Text>
                   <Text style={[styles.summaryVal, { color: colors.forestPrimary }]}>
-                    -â‚¹{discountAmount}
+                    -₹{discountAmount}
                   </Text>
                 </View>
               )}
               <View style={[styles.summaryRow, styles.grandTotalRow]}>
                 <Text style={styles.grandTotalLabel}>To Pay (COD)</Text>
-                <Text style={styles.grandTotalVal}>â‚¹{total}</Text>
+                <Text style={styles.grandTotalVal}>₹{total}</Text>
               </View>
             </View>
           </>
         )}
       </ScrollView>
 
-      {/* Fixed Bottom Checkout Button with Safe Area */}
+      {/* Fixed Bottom Action Button (Guests see Sign In instead of Checkout) */}
       {items.length > 0 && (
         <View style={[styles.bottomBar, { paddingBottom: Math.max(insets.bottom, 16) }]}>
           <View>
-            <Text style={styles.bottomTotalLabel}>Total Payable</Text>
-            <Text style={styles.bottomTotalVal}>â‚¹{total}</Text>
+            <Text style={styles.bottomTotalLabel}>
+              {isAuthenticated ? 'Total Payable' : 'Sign in required to order'}
+            </Text>
+            <Text style={styles.bottomTotalVal}>₹{total}</Text>
           </View>
 
-          <TouchableOpacity
-            activeOpacity={0.85}
-            onPress={() => router.push('/checkout')}
-            style={styles.checkoutBtn}
-          >
-            <Text style={styles.checkoutBtnText}>Proceed to Checkout</Text>
-            <ArrowRight size={16} color="#FFFFFF" />
-          </TouchableOpacity>
+          {isAuthenticated ? (
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={() => router.push('/checkout')}
+              style={styles.checkoutBtn}
+            >
+              <Text style={styles.checkoutBtnText}>Proceed to Checkout</Text>
+              <ArrowRight size={16} color="#FFFFFF" />
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={() => router.push('/(auth)/login')}
+              style={styles.checkoutBtn}
+            >
+              <LogIn size={16} color="#FFFFFF" />
+              <Text style={styles.checkoutBtnText}>Sign In to Checkout</Text>
+            </TouchableOpacity>
+          )}
         </View>
       )}
     </View>

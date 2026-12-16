@@ -6,13 +6,46 @@
   "build": {
     "development": {
       "developmentClient": true,
-      "distribution": "internal"
+      "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_API_BASE_URL": "https://api.oshudwala.in",
+        "EXPO_PUBLIC_API_URL": "https://api.oshudwala.in/api/v1",
+        "EXPO_PUBLIC_WEB_URL": "https://www.oshudwala.in",
+        "EXPO_PUBLIC_USE_MOCK_ADAPTER": "false",
+        "EXPO_PUBLIC_WS_URL": "wss://api.oshudwala.in",
+        "EXPO_PUBLIC_WHATSAPP_NUMBER": "918515052274",
+        "EXPO_PUBLIC_WHATSAPP_PREFILLED_MESSAGE": "Hello Oshud Wala team, I would like to place a medicine order.",
+        "EXPO_PUBLIC_SUPPORT_PHONE_NUMBER": "+91 8515052274"
+      }
     },
     "preview": {
-      "distribution": "internal"
+      "distribution": "internal",
+      "android": {
+        "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_API_BASE_URL": "https://api.oshudwala.in",
+        "EXPO_PUBLIC_API_URL": "https://api.oshudwala.in/api/v1",
+        "EXPO_PUBLIC_WEB_URL": "https://www.oshudwala.in",
+        "EXPO_PUBLIC_USE_MOCK_ADAPTER": "false",
+        "EXPO_PUBLIC_WS_URL": "wss://api.oshudwala.in",
+        "EXPO_PUBLIC_WHATSAPP_NUMBER": "918515052274",
+        "EXPO_PUBLIC_WHATSAPP_PREFILLED_MESSAGE": "Hello Oshud Wala team, I would like to place a medicine order.",
+        "EXPO_PUBLIC_SUPPORT_PHONE_NUMBER": "+91 8515052274"
+      }
     },
     "production": {
-      "autoIncrement": true
+      "autoIncrement": true,
+      "env": {
+        "EXPO_PUBLIC_API_BASE_URL": "https://api.oshudwala.in",
+        "EXPO_PUBLIC_API_URL": "https://api.oshudwala.in/api/v1",
+        "EXPO_PUBLIC_WEB_URL": "https://www.oshudwala.in",
+        "EXPO_PUBLIC_USE_MOCK_ADAPTER": "false",
+        "EXPO_PUBLIC_WS_URL": "wss://api.oshudwala.in",
+        "EXPO_PUBLIC_WHATSAPP_NUMBER": "918515052274",
+        "EXPO_PUBLIC_WHATSAPP_PREFILLED_MESSAGE": "Hello Oshud Wala team, I would like to place a medicine order.",
+        "EXPO_PUBLIC_SUPPORT_PHONE_NUMBER": "+91 8515052274"
+      }
     }
   },
   "submit": {

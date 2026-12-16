@@ -1,7 +1,7 @@
 const rawBaseUrl =
   process.env.EXPO_PUBLIC_API_BASE_URL ||
   process.env.EXPO_PUBLIC_API_URL ||
-  'https://oshudwalla-backend-1.onrender.com';
+  'https://api.oshudwala.in';
 
 const formattedApiBaseUrl = rawBaseUrl.endsWith('/api/v1')
   ? rawBaseUrl
@@ -29,7 +29,7 @@ export const APP_CONFIG = {
   SUPPORT_PHONE: process.env.EXPO_PUBLIC_SUPPORT_PHONE_NUMBER || '+91 98000 00000',
 
   // WebSocket Server URL
-  WS_URL: process.env.EXPO_PUBLIC_WS_URL || 'ws://localhost:5000',
+  WS_URL: process.env.EXPO_PUBLIC_WS_URL || 'wss://api.oshudwala.in',
 
   // Operational Locations (Default Fallback)
   DEFAULT_LOCATION: {

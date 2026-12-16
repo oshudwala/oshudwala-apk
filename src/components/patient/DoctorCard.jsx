@@ -4,11 +4,15 @@ import { Calendar, Building2, Stethoscope } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 import colors from '../../theme/colors';
 import useLanguageStore from '../../store/useLanguageStore';
-import { extractSpecializationNames } from '../../services/api/doctorService';
+import {
+  extractSpecializationNames,
+  isDoctorAvailableToday,
+} from '../../services/api/doctorService';
 import TopCropImage from '../common/TopCropImage';
 
-const getAvailabilityStyle = (rawStatus, t) => {
-  const norm = String(rawStatus || '').trim().toUpperCase();
+const getAvailabilityStyle = (doctor, isAvailToday, t) => {
+  if (!isAvailToday) return null;
+  const norm = String(doctor?.availability || '').trim().toUpperCase();
   if (norm === 'ON_BREAK' || norm === 'ON BREAK') {
     return {
       text: t('on_break', 'On Break'),
@@ -19,13 +23,7 @@ const getAvailabilityStyle = (rawStatus, t) => {
     };
   }
   if (norm === 'OFFLINE') {
-    return {
-      text: t('chamber_offline', 'Offline'),
-      bg: '#F1F5F9',
-      border: '#E2E8F0',
-      txt: '#475569',
-      dot: '#94A3B8',
-    };
+    return null;
   }
   if (norm === 'IN_CONSULTATION' || norm === 'IN CHAMBER') {
     return {
@@ -37,7 +35,7 @@ const getAvailabilityStyle = (rawStatus, t) => {
     };
   }
   return {
-    text: norm === 'AVAILABLE' || !rawStatus ? t('available_today', 'Available') : rawStatus,
+    text: 'Available Today',
     bg: '#ECFDF5',
     border: '#A7F3D0',
     txt: '#047857',
@@ -60,11 +58,24 @@ export const DoctorCard = ({ doctor, cardWidth, onSelect }) => {
     });
   };
 
-  const photo = doctor?.image || doctor?.avatar || '';
+  const photo = doctor?.image || doctor?.imageUrl || doctor?.avatar || '';
   const specializations = extractSpecializationNames(doctor);
-  const clinicName = doctor?.clinicName || 'Partner Chamber';
-  const avail = getAvailabilityStyle(doctor?.availability, t);
-  const feeVal = doctor?.consultationFee ?? doctor?.fee ?? 500;
+  const hasClinic = Boolean(
+    doctor?.hasClinic ?? (Array.isArray(doctor?.pharmacies) && doctor.pharmacies.length > 0)
+  );
+  const clinicName = hasClinic ? (doctor?.clinicName || '') : '';
+  const isAvailToday = Boolean(
+    hasClinic &&
+      (doctor?.isAvailableToday !== undefined
+        ? doctor.isAvailableToday
+        : isDoctorAvailableToday(doctor?.pharmacies))
+  );
+  const avail = getAvailabilityStyle(doctor, isAvailToday, t);
+  const rawFee = doctor?.consultationFee ?? doctor?.fee;
+  const feeVal =
+    hasClinic && rawFee !== undefined && rawFee !== null && rawFee !== '' && Number(rawFee) > 0
+      ? Number(rawFee)
+      : null;
   const initials = (doctor?.name || 'DR')
     .replace(/^(dr\.?\s*)/i, '')
     .slice(0, 2)
@@ -98,12 +109,14 @@ export const DoctorCard = ({ doctor, cardWidth, onSelect }) => {
         <Text style={styles.name} numberOfLines={1}>
           {doctor.name}
         </Text>
-        <View style={styles.clinicBadgeWrap}>
-          <Building2 size={11} color={colors.forestPrimary} />
-          <Text style={styles.clinicName} numberOfLines={1}>
-            {clinicName}
-          </Text>
-        </View>
+        {!!clinicName && (
+          <View style={styles.clinicBadgeWrap}>
+            <Building2 size={11} color={colors.forestPrimary} />
+            <Text style={styles.clinicName} numberOfLines={1}>
+              {clinicName}
+            </Text>
+          </View>
+        )}
       </View>
 
       {/* Row 2: Specializations (left) & Availability (right) */}
@@ -133,26 +146,32 @@ export const DoctorCard = ({ doctor, cardWidth, onSelect }) => {
           )}
         </View>
 
-        <View
-          style={[
-            styles.availBadge,
-            { backgroundColor: avail.bg, borderColor: avail.border },
-          ]}
-        >
-          <View style={[styles.availDot, { backgroundColor: avail.dot }]} />
-          <Text style={[styles.availTxt, { color: avail.txt }]}>
-            {avail.text}
-          </Text>
-        </View>
+        {avail && (
+          <View
+            style={[
+              styles.availBadge,
+              { backgroundColor: avail.bg, borderColor: avail.border },
+            ]}
+          >
+            <View style={[styles.availDot, { backgroundColor: avail.dot }]} />
+            <Text style={[styles.availTxt, { color: avail.txt }]}>
+              {avail.text}
+            </Text>
+          </View>
+        )}
       </View>
 
       </TouchableOpacity>
 
-      {/* Bottom Footer: Fee (left) & Appointment Button (right) */}
+      {/* Bottom Footer: Fee (left — blank if no clinics assigned) & Appointment Button (right) */}
       <View style={styles.footer}>
         <View>
-          <Text style={styles.feeLabel}>{t('consultation_fee', 'FEE')}</Text>
-          <Text style={styles.feeVal}>₹{feeVal}</Text>
+          {feeVal !== null ? (
+            <>
+              <Text style={styles.feeLabel}>{t('consultation_fee', 'FEE')}</Text>
+              <Text style={styles.feeVal}>₹{feeVal}</Text>
+            </>
+          ) : null}
         </View>
 
         <TouchableOpacity

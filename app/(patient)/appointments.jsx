@@ -31,14 +31,20 @@ import {
   Radio,
   ArrowRight,
   Sparkles,
+  Phone,
+  Ticket,
+  Users,
 } from 'lucide-react-native';
 import { Header } from '../../src/components/common/Header';
 import TopCropImage from '../../src/components/common/TopCropImage';
+import BookingSuccessModal from '../../src/components/patient/BookingSuccessModal';
 import colors from '../../src/theme/colors';
 import { doctorService } from '../../src/services/api/doctorService';
 import { pharmacyService } from '../../src/services/api/pharmacyService';
 import { appointmentService } from '../../src/services/api/appointmentService';
 import useAuthStore from '../../src/store/useAuthStore';
+import useDoctorBookingSlots, { formatMinTo12h, isSlotOpen } from '../../src/hooks/useDoctorBookingSlots';
+import { openClinicCall, openClinicMap } from '../../src/utils/clinicActions';
 
 const TABS = [
   { key: 'Find Doctors', label: 'Doctors', icon: Stethoscope },
@@ -81,38 +87,6 @@ const formatDisplayDate = (iso) => {
   }
 };
 
-const formatMinTo12h = (mins) => {
-  const n = Number(mins);
-  if (!Number.isFinite(n)) return '';
-  const h24 = Math.floor(n / 60) % 24;
-  const m = n % 60;
-  const period = h24 >= 12 ? 'PM' : 'AM';
-  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
-  return `${String(h12).padStart(2, '0')}:${String(m).padStart(2, '0')} ${period}`;
-};
-
-const buildNextDays = (count = 7) => {
-  const days = [];
-  const base = new Date();
-  for (let i = 0; i < count; i++) {
-    const d = new Date(base);
-    d.setDate(base.getDate() + i);
-    const iso = d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
-    days.push({
-      iso,
-      dayOfWeek: d.getDay(),
-      label:
-        i === 0
-          ? 'Today'
-          : i === 1
-          ? 'Tomorrow'
-          : d.toLocaleDateString('en-IN', { weekday: 'short' }),
-      dateNum: d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }),
-    });
-  }
-  return days;
-};
-
 const getStatusBadgeStyle = (status) => {
   const s = String(status || '').toUpperCase();
   if (s === 'CONFIRMED' || s === 'COMPLETED') {
@@ -151,18 +125,17 @@ export default function AppointmentsScreen() {
   const [bookingDoctor, setBookingDoctor] = useState(null);
   const [selectedChamberIdx, setSelectedChamberIdx] = useState(0);
   const [selectedDateIso, setSelectedDateIso] = useState(getIstTodayIso());
-  const [selectedSchedule, setSelectedSchedule] = useState(null);
   const [patientNameInput, setPatientNameInput] = useState('');
   const [patientPhoneInput, setPatientPhoneInput] = useState('');
   const [visitReasonInput, setVisitReasonInput] = useState('');
   const [isBooking, setIsBooking] = useState(false);
+  const [bookingConfirmed, setBookingConfirmed] = useState(null);
 
   // Cancel Appointment Modal State
   const [cancelTarget, setCancelTarget] = useState(null);
   const [cancelReason, setCancelReason] = useState('');
   const [isCancelling, setIsCancelling] = useState(false);
 
-  const upcomingDays = useMemo(() => buildNextDays(7), []);
   const todayIso = useMemo(() => getIstTodayIso(), []);
 
   useEffect(() => {
@@ -342,26 +315,56 @@ export default function AppointmentsScreen() {
     }
     setBookingDoctor(doc);
     setSelectedChamberIdx(0);
-    setSelectedDateIso(upcomingDays[0].iso);
-    setSelectedSchedule(null);
+    setSelectedDateIso(getIstTodayIso());
     setVisitReasonInput('');
+
+    // Ensure full doctor chambers & schedules are hydrated from backend /doctors/:id
+    if (doc?.id) {
+      doctorService
+        .getDoctorById(doc.id)
+        .then((fullDoc) => {
+          if (fullDoc && Array.isArray(fullDoc.pharmacies) && fullDoc.pharmacies.length > 0) {
+            setBookingDoctor((curr) => (curr?.id === fullDoc.id ? fullDoc : curr));
+          }
+        })
+        .catch(() => {});
+    }
   };
 
   const selectedChamber = bookingDoctor?.pharmacies?.[selectedChamberIdx] || null;
-  const chamberSchedulesForSelectedDay = useMemo(() => {
-    if (!selectedChamber?.schedules) return [];
-    const chosenDayObj = upcomingDays.find((d) => d.iso === selectedDateIso);
-    const active = selectedChamber.schedules.filter((s) => s?.isActive !== false);
-    if (!chosenDayObj) return active;
-    const matched = active.filter((s) => Number(s.dayOfWeek) === chosenDayObj.dayOfWeek);
-    return matched.length > 0 ? matched : active;
-  }, [selectedChamber, selectedDateIso, upcomingDays]);
+  const {
+    upcomingDays,
+    daySessions,
+    selectedSession,
+    handleSelectSession,
+    visibleTimeSlots,
+    selectedSlot,
+    setSelectedSlot,
+    loadingSlots,
+    waitingCount,
+    nextSerialNumber,
+    currentServingToken,
+  } = useDoctorBookingSlots(selectedChamber, selectedDateIso, setSelectedDateIso);
 
   const handleConfirmBooking = async () => {
+    if (!isAuthenticated) {
+      Alert.alert('Sign In Required', 'Please sign in to book an appointment.', [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Sign In', onPress: () => router.push('/(auth)/login') },
+      ]);
+      return;
+    }
     if (!bookingDoctor) return;
     const pharmacyDoctorId = selectedChamber?.id || bookingDoctor.pharmacyDoctorId;
     if (!pharmacyDoctorId) {
-      Alert.alert('No Active Chamber', 'Please view full doctor profile to pick an active chamber.');
+      Alert.alert('No Active Chamber', 'No active clinic schedule is linked for this doctor yet.');
+      return;
+    }
+    if (!selectedSlot) {
+      Alert.alert(
+        'No Open Slot',
+        'No open booking slot is available for this date. Please select another date or chamber.'
+      );
       return;
     }
     if (!patientNameInput.trim()) {
@@ -371,30 +374,52 @@ export default function AppointmentsScreen() {
 
     setIsBooking(true);
     try {
-      const chosenSched = selectedSchedule || chamberSchedulesForSelectedDay[0] || null;
-      const startMin = chosenSched?.startMinute ?? undefined;
-      const endMin = chosenSched?.endMinute ?? undefined;
-      const slotLabel = chosenSched
-        ? `${formatMinTo12h(chosenSched.startMinute)} - ${formatMinTo12h(chosenSched.endMinute)}`
-        : bookingDoctor.nextAvailableSlot || undefined;
+      const slotLabel =
+        selectedSession?.label ||
+        `${formatMinTo12h(selectedSlot.startMinute)} - ${formatMinTo12h(selectedSlot.endMinute)}`;
 
-      await appointmentService.bookAppointment({
+      const apt = await appointmentService.bookAppointment({
         pharmacyDoctorId,
         date: selectedDateIso,
-        slotId: chosenSched?.id,
+        slotId: selectedSlot.id,
         slotTime: slotLabel,
-        startMinute: startMin,
-        endMinute: endMin,
-        reason: visitReasonInput.trim() || undefined,
+        startMinute: selectedSlot.startMinute,
+        endMinute: selectedSlot.endMinute,
+        reason:
+          `${selectedSession ? `[${selectedSession.label}] ` : ''}${visitReasonInput.trim()}`.trim() ||
+          undefined,
         patientName: patientNameInput.trim(),
         patientPhone: patientPhoneInput.trim() || undefined,
       });
 
+      const assignedToken = apt?.tokenNumber || apt?.serialNumber || nextSerialNumber;
+      const ph = selectedChamber?.pharmacy || {};
+      const chamberAddr = [ph.line1, ph.landmark, ph.city, ph.state].filter(Boolean).join(', ');
+      const feeNum =
+        selectedChamber?.consultationFeePaise != null
+          ? Math.round(Number(selectedChamber.consultationFeePaise) / 100)
+          : bookingDoctor.fee || 0;
+
+      const confirmedSnapshot = {
+        id: apt?.id || `APT-${Date.now().toString().slice(-6)}`,
+        tokenNumber: `#${assignedToken}`,
+        estimatedWait: waitingCount > 0 ? `~${waitingCount * 10} mins` : 'Next in line',
+        doctorName: bookingDoctor.name || bookingDoctor.fullName || 'Specialist Doctor',
+        doctorSpecialization: bookingDoctor.specialization || 'Chamber Specialist',
+        clinicName: ph.name || bookingDoctor.clinicName || 'Partner Chamber',
+        clinicAddress: chamberAddr || bookingDoctor.clinicAddress || '',
+        date: selectedDateIso,
+        slotTime: slotLabel,
+        patientName: patientNameInput.trim(),
+        patientPhone: patientPhoneInput.trim(),
+        fee: feeNum > 0 ? `₹${feeNum}` : 'At Clinic',
+      };
+
       setBookingDoctor(null);
       setActiveTab('My Appointments');
       setMySubTab('UPCOMING');
+      setBookingConfirmed(confirmedSnapshot);
       await loadData(true);
-      Alert.alert('Appointment Confirmed', 'Your chamber consultation token has been generated.');
     } catch (err) {
       Alert.alert('Booking Failed', err?.response?.data?.message || err?.message || 'Unable to confirm slot.');
     } finally {
@@ -569,7 +594,8 @@ export default function AppointmentsScreen() {
               </View>
             ) : (
               filteredDoctors.map((doc) => {
-                const feeDisplay = doc.fee > 0 ? `₹${doc.fee}` : 'At Clinic';
+                const hasClinic = Boolean(doc.hasClinic ?? (Array.isArray(doc.pharmacies) && doc.pharmacies.length > 0));
+                const feeDisplay = hasClinic && Number(doc.fee) > 0 ? `₹${doc.fee}` : '';
                 return (
                   <View key={doc.id} style={styles.card}>
                     <TouchableOpacity
@@ -595,9 +621,11 @@ export default function AppointmentsScreen() {
                           <Text style={styles.docName} numberOfLines={1}>
                             {doc.name}
                           </Text>
-                          <View style={styles.feePill}>
-                            <Text style={styles.feePillText}>{feeDisplay}</Text>
-                          </View>
+                          {!!feeDisplay && (
+                            <View style={styles.feePill}>
+                              <Text style={styles.feePillText}>{feeDisplay}</Text>
+                            </View>
+                          )}
                         </View>
 
                         <Text style={styles.docDegree} numberOfLines={1}>
@@ -625,6 +653,12 @@ export default function AppointmentsScreen() {
                               <Text style={styles.metaChipTxt}>{doc.rating}</Text>
                             </View>
                           ) : null}
+                          {doc.isAvailableToday && (
+                            <View style={styles.availTodayBadge}>
+                              <View style={styles.availTodayDot} />
+                              <Text style={styles.availTodayTxt}>Available Today</Text>
+                            </View>
+                          )}
                           {doc.isFeatured && (
                             <View style={styles.featuredBadge}>
                               <Text style={styles.featuredBadgeTxt}>Top Specialist</Text>
@@ -635,6 +669,7 @@ export default function AppointmentsScreen() {
                     </TouchableOpacity>
 
                     {/* Chamber Strip */}
+                    {hasClinic && (
                     <View style={styles.chamberBox}>
                       <View style={styles.chamberRow}>
                         <Building2 size={14} color={colors.forestPrimary} />
@@ -663,6 +698,7 @@ export default function AppointmentsScreen() {
                         </View>
                       )}
                     </View>
+                    )}
 
                     {/* Equal-Width Action Footer */}
                     <View style={styles.dualBtnRow}>
@@ -680,7 +716,9 @@ export default function AppointmentsScreen() {
                         onPress={() => openQuickBook(doc)}
                       >
                         <Calendar size={14} color="#FFFFFF" />
-                        <Text style={styles.primarySolidText}>Book Slot</Text>
+                        <Text style={styles.primarySolidText}>
+                          {isAuthenticated ? 'Book Slot' : 'Sign In to Book'}
+                        </Text>
                       </TouchableOpacity>
                     </View>
                   </View>
@@ -745,15 +783,6 @@ export default function AppointmentsScreen() {
                       {clinic.name}
                     </Text>
 
-                    {!!clinic.address && (
-                      <View style={styles.chamberRow}>
-                        <MapPin size={13} color={colors.forestPrimary} />
-                        <Text style={styles.chamberAddr} numberOfLines={2}>
-                          {clinic.address}
-                        </Text>
-                      </View>
-                    )}
-
                     <View style={styles.clinicPillsRow}>
                       {clinic.doctorsCount > 0 && (
                         <View style={styles.metaChip}>
@@ -769,6 +798,26 @@ export default function AppointmentsScreen() {
                           <Text style={styles.metaChipTxt}>{clinic.timing}</Text>
                         </View>
                       )}
+                    </View>
+
+                    <View style={styles.clinicActionPairRow}>
+                      <TouchableOpacity
+                        activeOpacity={0.85}
+                        onPress={() => openClinicCall(clinic)}
+                        style={[styles.clinicContactBtn, styles.clinicCallBtn]}
+                      >
+                        <Phone size={13} color={colors.forestPrimary} />
+                        <Text style={styles.clinicCallBtnTxt}>Call Clinic</Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        activeOpacity={0.85}
+                        onPress={() => openClinicMap(clinic)}
+                        style={[styles.clinicContactBtn, styles.clinicMapBtn]}
+                      >
+                        <MapPin size={13} color="#0369A1" />
+                        <Text style={styles.clinicMapBtnTxt}>Open Map</Text>
+                      </TouchableOpacity>
                     </View>
 
                     <View style={styles.clinicExploreBtn}>
@@ -1002,47 +1051,65 @@ export default function AppointmentsScreen() {
               </TouchableOpacity>
             </View>
 
-            <ScrollView style={{ maxHeight: 430 }} showsVerticalScrollIndicator={false}>
-              {Array.isArray(bookingDoctor?.pharmacies) && bookingDoctor.pharmacies.length > 0 && (
-                <View style={styles.modalField}>
-                  <Text style={styles.fieldLabel}>Select Clinic / Chamber</Text>
-                  {bookingDoctor.pharmacies.map((pd, idx) => {
+            <ScrollView style={{ maxHeight: 450 }} showsVerticalScrollIndicator={false}>
+              <View style={styles.modalField}>
+                <Text style={styles.fieldLabel}>1. Select Visiting Chamber</Text>
+                {Array.isArray(bookingDoctor?.pharmacies) && bookingDoctor.pharmacies.length > 0 ? (
+                  bookingDoctor.pharmacies.map((pd, idx) => {
                     const active = idx === selectedChamberIdx;
+                    const ph = pd.pharmacy || {};
+                    const addr = [ph.line1, ph.landmark, ph.city, ph.state].filter(Boolean).join(', ');
                     return (
                       <TouchableOpacity
                         key={pd.id || idx}
                         style={[styles.chamberOption, active && styles.chamberOptionActive]}
                         onPress={() => {
                           setSelectedChamberIdx(idx);
-                          setSelectedSchedule(null);
                         }}
                       >
-                        <Text style={[styles.chamberName, active && styles.chamberNameActive]}>
-                          {pd.pharmacy?.name || 'Chamber'}
-                        </Text>
-                        {pd.consultationFeePaise != null && (
+                        <View style={{ flex: 1, paddingRight: 8 }}>
+                          <Text style={[styles.chamberName, active && styles.chamberNameActive]}>
+                            {ph.name || 'Chamber'}
+                          </Text>
+                          {!!addr && (
+                            <Text style={{ fontSize: 11, color: colors.textSecondary, marginTop: 2 }}>
+                              {addr}
+                            </Text>
+                          )}
+                        </View>
+                        {pd.consultationFeePaise != null && Number(pd.consultationFeePaise) > 0 && (
                           <Text style={styles.chamberFee}>
                             ₹{Math.round(Number(pd.consultationFeePaise) / 100)}
                           </Text>
                         )}
                       </TouchableOpacity>
                     );
-                  })}
-                </View>
-              )}
+                  })
+                ) : (
+                  <Text style={{ fontSize: 12, color: colors.textSecondary, fontStyle: 'italic' }}>
+                    No active chambers currently registered for this doctor.
+                  </Text>
+                )}
+              </View>
 
+              {Array.isArray(bookingDoctor?.pharmacies) && bookingDoctor.pharmacies.length > 0 && (
+                <>
               <View style={styles.modalField}>
-                <Text style={styles.fieldLabel}>Select Visit Date</Text>
+                <Text style={styles.fieldLabel}>2. Select Visit Date</Text>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false}>
                   {upcomingDays.map((day) => {
                     const active = selectedDateIso === day.iso;
                     return (
                       <TouchableOpacity
                         key={day.iso}
-                        style={[styles.dayPill, active && styles.dayPillActive]}
+                        disabled={!day.isAvailable}
+                        style={[
+                          styles.dayPill,
+                          active && styles.dayPillActive,
+                          !day.isAvailable && { opacity: 0.42 },
+                        ]}
                         onPress={() => {
                           setSelectedDateIso(day.iso);
-                          setSelectedSchedule(null);
                         }}
                       >
                         <Text style={[styles.dayPillTop, active && styles.dayPillTextActive]}>
@@ -1057,29 +1124,87 @@ export default function AppointmentsScreen() {
                 </ScrollView>
               </View>
 
-              {chamberSchedulesForSelectedDay.length > 0 && (
-                <View style={styles.modalField}>
-                  <Text style={styles.fieldLabel}>Available Chamber Sessions</Text>
-                  <View style={styles.slotGrid}>
-                    {chamberSchedulesForSelectedDay.map((s, i) => {
-                      const active =
-                        selectedSchedule?.id === s.id || (!selectedSchedule && i === 0);
-                      const label = `${formatMinTo12h(s.startMinute)} - ${formatMinTo12h(s.endMinute)}`;
-                      return (
-                        <TouchableOpacity
-                          key={s.id || i}
-                          style={[styles.slotChip, active && styles.slotChipActive]}
-                          onPress={() => setSelectedSchedule(s)}
-                        >
-                          <Text style={[styles.slotChipText, active && styles.slotChipTextActive]}>
-                            {label}
-                          </Text>
-                        </TouchableOpacity>
-                      );
-                    })}
+              <View style={styles.modalField}>
+                <Text style={styles.fieldLabel}>3. Consultation Slot & Timing</Text>
+                {loadingSlots ? (
+                  <View style={{ paddingVertical: 14, alignItems: 'center' }}>
+                    <ActivityIndicator size="small" color={colors.forestPrimary} />
                   </View>
-                </View>
-              )}
+                ) : (
+                  <>
+                    {daySessions.length > 0 && (
+                      <View style={[styles.slotGrid, { marginBottom: 8 }]}>
+                        {daySessions.map((sess, i) => {
+                          const active = selectedSession?.id === sess.id;
+                          return (
+                            <TouchableOpacity
+                              key={sess.id || i}
+                              style={[styles.slotChip, active && styles.slotChipActive]}
+                              onPress={() => handleSelectSession(sess)}
+                            >
+                              <Text style={[styles.slotChipText, active && styles.slotChipTextActive]}>
+                                Slot {i + 1}: {sess.label}
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                    )}
+
+                    {visibleTimeSlots.length > 0 && (
+                      <View style={styles.slotGrid}>
+                        {visibleTimeSlots.map((slot, i) => {
+                          const open = isSlotOpen(slot);
+                          const active = selectedSlot?.id === slot.id;
+                          const label =
+                            slot.startTimeFormatted && slot.endTimeFormatted
+                              ? `${slot.startTimeFormatted} - ${slot.endTimeFormatted}`
+                              : `${formatMinTo12h(slot.startMinute)} - ${formatMinTo12h(slot.endMinute)}`;
+                          return (
+                            <TouchableOpacity
+                              key={slot.id || i}
+                              disabled={!open}
+                              style={[
+                                styles.slotChip,
+                                active && styles.slotChipActive,
+                                !open && { opacity: 0.45 },
+                              ]}
+                              onPress={() => setSelectedSlot(slot)}
+                            >
+                              <Text style={[styles.slotChipText, active && styles.slotChipTextActive]}>
+                                {label}
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                    )}
+
+                    {selectedSlot ? (
+                      <View style={styles.modalQueueBar}>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                          <Ticket size={14} color={colors.forestPrimary} />
+                          <Text style={styles.modalQueueSerial}>
+                            Next Serial #{nextSerialNumber}
+                          </Text>
+                        </View>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                          <Text style={styles.modalQueueMeta}>
+                            Now: {currentServingToken ? `#${currentServingToken}` : '—'}
+                          </Text>
+                          <Text style={styles.modalQueueMeta}>
+                            In Queue: {waitingCount}
+                          </Text>
+                        </View>
+                      </View>
+                    ) : (
+                      <Text style={styles.closedSlotHint}>
+                        No open slots for {selectedDateIso}. Please select another date.
+                      </Text>
+                    )}
+                  </>
+                )}
+              </View>
 
               <View style={styles.modalField}>
                 <Text style={styles.fieldLabel}>Patient Name *</Text>
@@ -1114,12 +1239,17 @@ export default function AppointmentsScreen() {
                   placeholderTextColor={colors.textSecondary}
                 />
               </View>
+                </>
+              )}
             </ScrollView>
 
             <TouchableOpacity
-              style={[styles.confirmBookingBtn, isBooking && styles.disabledBtn]}
+              style={[
+                styles.confirmBookingBtn,
+                (isBooking || !selectedSlot) && styles.disabledBtn,
+              ]}
               onPress={handleConfirmBooking}
-              disabled={isBooking}
+              disabled={isBooking || !selectedSlot}
             >
               {isBooking ? (
                 <ActivityIndicator color="#FFFFFF" />
@@ -1130,6 +1260,17 @@ export default function AppointmentsScreen() {
           </View>
         </View>
       </Modal>
+
+      <BookingSuccessModal
+        visible={Boolean(bookingConfirmed)}
+        booking={bookingConfirmed}
+        onClose={() => setBookingConfirmed(null)}
+        onViewAppointments={() => {
+          setBookingConfirmed(null);
+          setActiveTab('My Appointments');
+          setMySubTab('UPCOMING');
+        }}
+      />
 
       {/* CANCEL APPOINTMENT MODAL */}
       <Modal
@@ -1550,6 +1691,28 @@ const styles = StyleSheet.create({
     gap: 6,
     marginTop: 2,
   },
+  availTodayBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    paddingHorizontal: 7,
+    paddingVertical: 2.5,
+    borderRadius: 6,
+  },
+  availTodayDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#10B981',
+  },
+  availTodayTxt: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: '#047857',
+  },
   metaChip: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1725,6 +1888,72 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '800',
     color: '#FFFFFF',
+  },
+  clinicActionPairRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 2,
+  },
+  clinicContactBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 9,
+    borderRadius: 11,
+    borderWidth: 1,
+  },
+  clinicCallBtn: {
+    backgroundColor: '#ECFDF5',
+    borderColor: '#A7F3D0',
+  },
+  clinicCallBtnTxt: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: colors.forestDark,
+  },
+  clinicMapBtn: {
+    backgroundColor: '#F0F9FF',
+    borderColor: '#BAE6FD',
+  },
+  clinicMapBtnTxt: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#0369A1',
+  },
+  modalQueueBar: {
+    marginTop: 10,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    borderRadius: 11,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  modalQueueSerial: {
+    fontSize: 12.5,
+    fontWeight: '900',
+    color: colors.forestDark,
+  },
+  modalQueueMeta: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: colors.forestPrimary,
+  },
+  closedSlotHint: {
+    marginTop: 6,
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#B45309',
+    backgroundColor: '#FFFBEB',
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 8,
   },
   subTabRow: {
     flexDirection: 'row',

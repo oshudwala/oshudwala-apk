@@ -49,6 +49,18 @@ const normalizePharmacy = (p) => {
     city: p.city || p.location?.city || '',
     area: p.area || p.location?.area || '',
     pincode: p.pincode || p.location?.pincode || '',
+    latitude:
+      p.latitude != null
+        ? Number(p.latitude)
+        : p.location?.latitude != null
+        ? Number(p.location.latitude)
+        : null,
+    longitude:
+      p.longitude != null
+        ? Number(p.longitude)
+        : p.location?.longitude != null
+        ? Number(p.location.longitude)
+        : null,
     phone: p.phone || p.contactNumber || '',
     licenseNumber: p.licenseNumber || '',
     operatingHours: deriveLiveClinicTiming(p),

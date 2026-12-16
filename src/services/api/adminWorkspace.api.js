@@ -1,3 +1,4 @@
+import axios from 'axios';
 import apiClient from './client';
 
 const unwrapList = (res) => {
@@ -109,6 +110,72 @@ const normalizeOrder = (o) => {
   };
 };
 
+const cleanPhoneDigits = (v) => String(v || '').replace(/[^0-9]/g, '');
+
+const safeSettingMap = (settingsList, key) => {
+  const row = Array.isArray(settingsList) ? settingsList.find((s) => s.key === key) : null;
+  return row?.value && typeof row.value === 'object' && !Array.isArray(row.value) ? row.value : {};
+};
+
+const persistSettingImage = async (settingKey, ids = [], imageUrl) => {
+  if (imageUrl === undefined) return;
+  const cleanIds = ids.map((x) => (x ? String(x).trim() : '')).filter(Boolean);
+  if (cleanIds.length === 0) return;
+  try {
+    const res = await apiClient.get('/admin/settings');
+    const settings = res.data?.data ?? res.data ?? [];
+    const nextMap = { ...safeSettingMap(settings, settingKey) };
+    if (imageUrl && String(imageUrl).trim()) {
+      const cleanUrl = String(imageUrl).trim();
+      cleanIds.forEach((id) => {
+        nextMap[id] = cleanUrl;
+      });
+    } else {
+      cleanIds.forEach((id) => {
+        delete nextMap[id];
+      });
+    }
+    await apiClient.post('/admin/settings', { key: settingKey, value: nextMap });
+  } catch (err) {
+    console.warn(`Persist ${settingKey} notice:`, err?.message);
+  }
+};
+
+const registerStaffUser = async ({ fullName, phone, email, password, roleName }) => {
+  const cleanPhone = cleanPhoneDigits(phone);
+  if (cleanPhone.length < 10) return null;
+  const cleanEmail =
+    email && String(email).includes('@')
+      ? String(email).trim().toLowerCase()
+      : `${String(roleName || 'staff').toLowerCase()}.${cleanPhone}@oshudwala.local`;
+  const cleanPassword = password && String(password).length >= 6 ? String(password) : 'Doctor123';
+
+  const regUrl = `${apiClient.defaults.baseURL || ''}/auth/register`;
+  const regRes = await axios.post(
+    regUrl,
+    {
+      fullName: String(fullName || 'Staff').trim(),
+      phone: cleanPhone,
+      email: cleanEmail,
+      password: cleanPassword,
+    },
+    { headers: { 'Content-Type': 'application/json' }, timeout: 30000 }
+  );
+  const regData = regRes.data?.data ?? regRes.data;
+  const userId = regData?.user?.id || null;
+  if (userId && roleName) {
+    try {
+      await apiClient.put(`/admin/users/${userId}/access`, {
+        roleName,
+        status: 'ACTIVE',
+      });
+    } catch (e) {
+      console.warn(`Role promotion (${roleName}) notice:`, e?.message);
+    }
+  }
+  return userId ? { userId, phone: cleanPhone, email: cleanEmail } : null;
+};
+
 export const adminWorkspaceApi = {
   // ---- File Upload (Cloudinary / Backend /upload) ----
   async uploadImage(uri, folder = 'general', fileName) {
@@ -207,15 +274,68 @@ export const adminWorkspaceApi = {
     return res.data?.data ?? res.data;
   },
 
+  async getImageMaps() {
+    const settings = await this.getSettings();
+    return {
+      doctorImages: safeSettingMap(settings, 'doctor_images'),
+      facilityImages: safeSettingMap(settings, 'facility_images'),
+      riderImages: safeSettingMap(settings, 'rider_images'),
+    };
+  },
+
   // ---- Entities: Pharmacies & Clinics ----
-  async getPharmacies() {
+  async getPharmacies(facilityImagesOverride) {
     const res = await apiClient.get('/pharmacies', { params: { limit: 200 } });
-    return unwrapList(res);
+    const list = unwrapList(res);
+    let imgMap = facilityImagesOverride;
+    if (!imgMap) {
+      try {
+        const maps = await this.getImageMaps();
+        imgMap = maps.facilityImages;
+      } catch {
+        imgMap = {};
+      }
+    }
+    return list.map((p) => ({
+      ...p,
+      imageUrl: p.logoUrl || imgMap?.[p.id] || p.coverUrl || '',
+      logoUrl: p.logoUrl || imgMap?.[p.id] || '',
+      pharmacyCode: p.pharmacyCode || '',
+    }));
   },
 
   async createPharmacyOrClinic(payload) {
-    const res = await apiClient.post('/pharmacies/admin-create', payload);
-    return res.data?.data ?? res.data;
+    const imgUrl = payload.imageUrl || payload.logoUrl || null;
+    const body = {
+      name: String(payload.name || '').trim(),
+      ownerName: String(payload.ownerName || payload.name || 'Owner').trim(),
+      ownerEmail: String(payload.ownerEmail || '').trim().toLowerCase(),
+      ownerPassword: String(payload.ownerPassword || ''),
+      phone: cleanPhoneDigits(payload.phone),
+      locationId: payload.locationId,
+      line1: String(payload.line1 || 'Main Road').trim(),
+      ...(payload.line2 ? { line2: String(payload.line2).trim() } : {}),
+      ...(payload.licenseNumber && String(payload.licenseNumber).trim()
+        ? { licenseNumber: String(payload.licenseNumber).trim() }
+        : {}),
+      ...(payload.gstin && String(payload.gstin).trim()
+        ? { gstin: String(payload.gstin).trim().toUpperCase() }
+        : {}),
+      ...(payload.pharmacyCode && String(payload.pharmacyCode).trim()
+        ? { pharmacyCode: String(payload.pharmacyCode).trim() }
+        : {}),
+      hasMedicineService: Boolean(payload.hasMedicineService),
+      hasClinicService: Boolean(payload.hasClinicService),
+      ...(imgUrl ? { logoUrl: imgUrl } : {}),
+      ...(payload.isFeatured !== undefined ? { isFeatured: Boolean(payload.isFeatured) } : {}),
+      ...(payload.isPrimary !== undefined ? { isPrimary: Boolean(payload.isPrimary) } : {}),
+    };
+    const res = await apiClient.post('/pharmacies/admin-create', body);
+    const created = res.data?.data ?? res.data;
+    if (created?.id && imgUrl) {
+      await persistSettingImage('facility_images', [created.id], imgUrl);
+    }
+    return created;
   },
 
   async updatePharmacyAdmin(id, payload) {
@@ -224,8 +344,60 @@ export const adminWorkspaceApi = {
   },
 
   async updatePharmacy(id, payload) {
-    const res = await apiClient.put(`/pharmacies/${id}`, payload);
-    return res.data?.data ?? res.data;
+    const cleanEmail = payload.email && String(payload.email).includes('@')
+      ? String(payload.email).trim().toLowerCase()
+      : null;
+    const cleanPhone = cleanPhoneDigits(payload.phone);
+    const hasClinicService = Boolean(payload.hasClinicService);
+    const hasMedicineService = payload.hasMedicineService !== false;
+    const imgUrl = payload.imageUrl !== undefined ? (payload.imageUrl || null) : payload.logoUrl;
+
+    const updateBody = {
+      name: String(payload.name || '').trim(),
+      ...(cleanPhone ? { phone: cleanPhone } : {}),
+      ...(cleanEmail !== undefined ? { email: cleanEmail } : {}),
+      ...(payload.line1 && String(payload.line1).trim() ? { line1: String(payload.line1).trim() } : {}),
+      ...(payload.locationId ? { locationId: payload.locationId } : {}),
+      ...(payload.licenseNumber !== undefined
+        ? { licenseNumber: payload.licenseNumber ? String(payload.licenseNumber).trim() : null }
+        : {}),
+      ...(payload.gstin !== undefined
+        ? { gstin: payload.gstin ? String(payload.gstin).trim().toUpperCase() : null }
+        : {}),
+      ...(payload.pharmacyCode !== undefined
+        ? { pharmacyCode: payload.pharmacyCode ? String(payload.pharmacyCode).trim() : null }
+        : {}),
+      hasClinicService,
+      hasMedicineService,
+      ...(imgUrl !== undefined ? { logoUrl: imgUrl } : {}),
+    };
+
+    const tasks = [
+      apiClient.put(`/pharmacies/${id}`, updateBody),
+      apiClient.put(`/pharmacies/${id}/services`, { hasClinicService, hasMedicineService }),
+    ];
+    if (imgUrl && /^https?:\/\//i.test(String(imgUrl))) {
+      tasks.push(apiClient.put(`/pharmacies/${id}/media`, { logoUrl: String(imgUrl).trim() }));
+    }
+
+    const results = await Promise.allSettled(tasks);
+    const mainResult = results[0];
+    if (mainResult.status === 'rejected') {
+      throw mainResult.reason;
+    }
+    if (payload.userId && payload.userId !== id && (cleanPhone || cleanEmail || payload.name)) {
+      try {
+        await apiClient.put(`/admin/users/${payload.userId}`, {
+          fullName: String(payload.name || '').trim(),
+          ...(cleanPhone ? { phone: cleanPhone } : {}),
+          ...(cleanEmail ? { email: cleanEmail } : {}),
+        });
+      } catch {}
+    }
+    if (imgUrl !== undefined) {
+      await persistSettingImage('facility_images', [id], imgUrl || '');
+    }
+    return mainResult.value?.data?.data ?? mainResult.value?.data;
   },
 
   async makePrimaryPharmacy(id) {
@@ -235,13 +407,27 @@ export const adminWorkspaceApi = {
 
   async deletePharmacy(id) {
     const res = await apiClient.delete(`/pharmacies/${id}`);
+    await persistSettingImage('facility_images', [id], '');
     return res.data?.data ?? res.data;
   },
 
   // ---- Entities: Doctors & Specializations & Assignments ----
-  async getDoctors() {
+  async getDoctors(doctorImagesOverride) {
     const res = await apiClient.get('/doctors', { params: { limit: 200 } });
-    return unwrapList(res);
+    const list = unwrapList(res);
+    let imgMap = doctorImagesOverride;
+    if (!imgMap) {
+      try {
+        const maps = await this.getImageMaps();
+        imgMap = maps.doctorImages;
+      } catch {
+        imgMap = {};
+      }
+    }
+    return list.map((d) => ({
+      ...d,
+      imageUrl: d.imageUrl || imgMap?.[d.id] || (d.userId ? imgMap?.[d.userId] : '') || d.user?.avatarUrl || '',
+    }));
   },
 
   async getSpecializations() {
@@ -249,18 +435,191 @@ export const adminWorkspaceApi = {
     return unwrapList(res);
   },
 
-  async createDoctor(payload) {
-    const res = await apiClient.post('/doctors', payload);
-    return res.data?.data ?? res.data;
+  async resolveOrCreateSpecializationIds(selectedNames = [], existingSpecs = []) {
+    const cleanNames = Array.from(
+      new Set(
+        (selectedNames || [])
+          .map((n) => String(n || '').trim())
+          .filter(Boolean)
+      )
+    );
+    if (cleanNames.length === 0) return { specializationIds: [], allSpecializations: existingSpecs };
+
+    let pool = Array.isArray(existingSpecs) ? [...existingSpecs] : [];
+    try {
+      const fresh = await this.getSpecializations();
+      if (Array.isArray(fresh) && fresh.length > 0) pool = fresh;
+    } catch {}
+
+    const resolvedIds = [];
+    for (const name of cleanNames) {
+      const match = pool.find((s) => String(s.name || '').trim().toLowerCase() === name.toLowerCase());
+      if (match?.id) {
+        resolvedIds.push(match.id);
+      } else {
+        const created = await this.createSpecialization(name);
+        if (created?.id) {
+          resolvedIds.push(created.id);
+          pool.push(created);
+        }
+      }
+    }
+    return { specializationIds: resolvedIds, allSpecializations: pool };
+  },
+
+  async createDoctor(payload, existingSpecs = []) {
+    const cleanPhone = cleanPhoneDigits(payload.phone);
+    const cleanEmail =
+      payload.email && String(payload.email).includes('@')
+        ? String(payload.email).trim().toLowerCase()
+        : undefined;
+
+    let specializationIds = Array.isArray(payload.specializationIds)
+      ? payload.specializationIds.filter(Boolean)
+      : [];
+    if (specializationIds.length === 0 && Array.isArray(payload.specializations) && payload.specializations.length > 0) {
+      const resolved = await this.resolveOrCreateSpecializationIds(payload.specializations, existingSpecs);
+      specializationIds = resolved.specializationIds;
+    }
+
+    let registeredUser = null;
+    if (cleanPhone.length >= 10) {
+      try {
+        registeredUser = await registerStaffUser({
+          fullName: payload.fullName,
+          phone: cleanPhone,
+          email: cleanEmail,
+          password: payload.password,
+          roleName: 'DOCTOR',
+        });
+      } catch (regErr) {
+        const msg = regErr?.response?.data?.message || regErr?.message || '';
+        if (regErr?.response?.status === 409 || /already/i.test(msg)) {
+          throw new Error('This phone number or email is already registered to another account.');
+        }
+        console.warn('Doctor login account registration notice:', msg);
+      }
+    }
+
+    const createBody = {
+      fullName: String(payload.fullName || '').trim(),
+      ...(cleanPhone ? { phone: cleanPhone } : {}),
+      ...(cleanEmail ? { email: cleanEmail } : {}),
+      ...(payload.registrationNumber && String(payload.registrationNumber).trim()
+        ? { registrationNumber: String(payload.registrationNumber).trim() }
+        : {}),
+      qualifications:
+        payload.qualifications && String(payload.qualifications).trim()
+          ? String(payload.qualifications).trim()
+          : 'MBBS',
+      ...(payload.experienceYears !== '' && payload.experienceYears != null
+        ? { experienceYears: Number(payload.experienceYears) }
+        : {}),
+      specializationIds,
+      isVerified: payload.isVerified !== undefined ? Boolean(payload.isVerified) : true,
+    };
+
+    const res = await apiClient.post('/doctors', createBody);
+    const created = res.data?.data ?? res.data;
+
+    const feeRupees = Number(payload.consultationFee || 0);
+    const consultationFeePaise = feeRupees > 0 ? Math.round(feeRupees * 100) : undefined;
+    const imgUrl = payload.imageUrl && String(payload.imageUrl).trim() ? String(payload.imageUrl).trim() : null;
+
+    if (created?.id && (imgUrl || consultationFeePaise !== undefined)) {
+      try {
+        await apiClient.put(`/doctors/${created.id}`, {
+          ...(imgUrl ? { imageUrl: imgUrl } : {}),
+          ...(consultationFeePaise !== undefined ? { consultationFeePaise } : {}),
+        });
+      } catch {}
+    }
+    if (created?.id && imgUrl) {
+      await persistSettingImage(
+        'doctor_images',
+        [created.id, created.userId, registeredUser?.userId],
+        imgUrl
+      );
+    }
+    return created;
   },
 
   async createSpecialization(name) {
-    const res = await apiClient.post('/specializations', { name });
+    const res = await apiClient.post('/specializations', { name: String(name || '').trim() });
     return res.data?.data ?? res.data;
   },
 
-  async updateDoctor(id, payload) {
-    const res = await apiClient.put(`/doctors/${id}`, payload);
+  async updateDoctor(id, payload, existingSpecs = []) {
+    const cleanPhone = payload.phone !== undefined ? cleanPhoneDigits(payload.phone) : undefined;
+    const cleanEmail =
+      payload.email !== undefined
+        ? payload.email && String(payload.email).includes('@')
+          ? String(payload.email).trim().toLowerCase()
+          : null
+        : undefined;
+
+    let specializationIds = payload.specializationIds;
+    if (Array.isArray(payload.specializations) && payload.specializations.length > 0) {
+      const resolved = await this.resolveOrCreateSpecializationIds(payload.specializations, existingSpecs);
+      if (resolved.specializationIds.length > 0) {
+        specializationIds = resolved.specializationIds;
+      }
+    }
+
+    const body = {
+      ...(payload.fullName !== undefined ? { fullName: String(payload.fullName).trim() } : {}),
+      ...(cleanPhone !== undefined ? { phone: cleanPhone || null } : {}),
+      ...(cleanEmail !== undefined ? { email: cleanEmail } : {}),
+      ...(payload.registrationNumber !== undefined
+        ? {
+            registrationNumber: payload.registrationNumber
+              ? String(payload.registrationNumber).trim()
+              : null,
+          }
+        : {}),
+      ...(payload.qualifications !== undefined
+        ? {
+            qualifications: payload.qualifications ? String(payload.qualifications).trim() : null,
+          }
+        : {}),
+      ...(payload.experienceYears !== undefined
+        ? {
+            experienceYears:
+              payload.experienceYears !== '' && payload.experienceYears != null
+                ? Number(payload.experienceYears)
+                : null,
+          }
+        : {}),
+      ...(payload.consultationFee !== undefined
+        ? {
+            consultationFeePaise:
+              payload.consultationFee !== '' && payload.consultationFee != null
+                ? Math.round(Number(payload.consultationFee) * 100)
+                : 0,
+          }
+        : payload.consultationFeePaise !== undefined
+        ? { consultationFeePaise: Number(payload.consultationFeePaise || 0) }
+        : {}),
+      ...(payload.isVerified !== undefined ? { isVerified: Boolean(payload.isVerified) } : {}),
+      ...(payload.imageUrl !== undefined ? { imageUrl: payload.imageUrl || null } : {}),
+      ...(Array.isArray(specializationIds) && specializationIds.length > 0
+        ? { specializationIds }
+        : {}),
+    };
+
+    const res = await apiClient.put(`/doctors/${id}`, body);
+    if (payload.userId && payload.userId !== id && (payload.fullName || cleanPhone || cleanEmail)) {
+      try {
+        await apiClient.put(`/admin/users/${payload.userId}`, {
+          ...(payload.fullName ? { fullName: String(payload.fullName).trim() } : {}),
+          ...(cleanPhone ? { phone: cleanPhone } : {}),
+          ...(cleanEmail ? { email: cleanEmail } : {}),
+        });
+      } catch {}
+    }
+    if (payload.imageUrl !== undefined) {
+      await persistSettingImage('doctor_images', [id, payload.userId], payload.imageUrl || '');
+    }
     return res.data?.data ?? res.data;
   },
 
@@ -334,25 +693,65 @@ export const adminWorkspaceApi = {
   },
 
   // ---- Entities: Riders ----
-  async getRiders() {
+  async getRiders(riderImagesOverride) {
     const res = await apiClient.get('/riders');
-    return unwrapList(res).map((r) => ({
-      id: r.id,
-      userId: r.userId || r.user?.id || r.id,
-      fullName: r.user?.fullName || r.fullName || 'Rider',
-      phone: r.user?.phone || r.phone || '',
-      email: r.user?.email || r.email || '',
-      vehicleType: r.vehicleType || 'Bike',
-      vehicleNumber: r.vehicleNumber || '',
-      licenseNumber: r.licenseNumber || '',
-      status: r.status || 'OFFLINE',
-      kycStatus: r.kycStatus || 'PENDING',
-    }));
+    const list = unwrapList(res);
+    let imgMap = riderImagesOverride;
+    if (!imgMap) {
+      try {
+        const maps = await this.getImageMaps();
+        imgMap = maps.riderImages;
+      } catch {
+        imgMap = {};
+      }
+    }
+    return list.map((r) => {
+      const uid = r.userId || r.user?.id || r.id;
+      return {
+        id: r.id,
+        userId: uid,
+        fullName: r.user?.fullName || r.fullName || 'Rider',
+        phone: r.user?.phone || r.phone || '',
+        email: r.user?.email || r.email || '',
+        vehicleType: r.vehicleType || 'Motorcycle',
+        vehicleNumber: r.vehicleNumber || '',
+        licenseNumber: r.licenseNumber || '',
+        status: r.status || 'OFFLINE',
+        kycStatus: r.kycStatus || 'PENDING',
+        imageUrl: imgMap?.[r.id] || imgMap?.[uid] || r.user?.avatarUrl || r.imageUrl || '',
+      };
+    });
   },
 
   async createRider(payload) {
-    const res = await apiClient.post('/riders/admin-create', payload);
-    return res.data?.data ?? res.data;
+    const cleanPhone = cleanPhoneDigits(payload.phone);
+    const cleanEmail =
+      payload.email && String(payload.email).includes('@')
+        ? String(payload.email).trim().toLowerCase()
+        : `rider.${cleanPhone || Date.now()}@oshudwala.local`;
+
+    const body = {
+      fullName: String(payload.fullName || '').trim(),
+      phone: cleanPhone,
+      email: cleanEmail,
+      password: String(payload.password || 'Rider123'),
+      ...(payload.vehicleType && String(payload.vehicleType).trim()
+        ? { vehicleType: String(payload.vehicleType).trim() }
+        : {}),
+      ...(payload.vehicleNumber && String(payload.vehicleNumber).trim()
+        ? { vehicleNumber: String(payload.vehicleNumber).trim().toUpperCase() }
+        : {}),
+      ...(payload.licenseNumber && String(payload.licenseNumber).trim()
+        ? { licenseNumber: String(payload.licenseNumber).trim().toUpperCase() }
+        : {}),
+    };
+    const res = await apiClient.post('/riders/admin-create', body);
+    const created = res.data?.data ?? res.data;
+    const imgUrl = payload.imageUrl && String(payload.imageUrl).trim() ? String(payload.imageUrl).trim() : null;
+    if (imgUrl && (created?.id || created?.userId)) {
+      await persistSettingImage('rider_images', [created.id, created.userId], imgUrl);
+    }
+    return created;
   },
 
   async updateRiderStatus(userId, body) {
@@ -361,13 +760,41 @@ export const adminWorkspaceApi = {
   },
 
   async updateRider(id, payload) {
-    const res = await apiClient.put(`/riders/${id}`, payload);
+    const cleanPhone = payload.phone !== undefined ? cleanPhoneDigits(payload.phone) : undefined;
+    const cleanEmail =
+      payload.email !== undefined
+        ? payload.email && String(payload.email).includes('@')
+          ? String(payload.email).trim().toLowerCase()
+          : null
+        : undefined;
+    const body = {
+      ...(payload.fullName ? { fullName: String(payload.fullName).trim() } : {}),
+      ...(cleanPhone ? { phone: cleanPhone } : {}),
+      ...(cleanEmail !== undefined ? { email: cleanEmail } : {}),
+      ...(payload.vehicleType ? { vehicleType: String(payload.vehicleType).trim() } : {}),
+      ...(payload.vehicleNumber
+        ? { vehicleNumber: String(payload.vehicleNumber).trim().toUpperCase() }
+        : {}),
+      ...(payload.licenseNumber !== undefined
+        ? {
+            licenseNumber:
+              payload.licenseNumber && String(payload.licenseNumber).trim().length >= 2
+                ? String(payload.licenseNumber).trim().toUpperCase()
+                : null,
+          }
+        : {}),
+    };
+    const res = await apiClient.put(`/riders/${id}`, body);
+    if (payload.imageUrl !== undefined) {
+      await persistSettingImage('rider_images', [id, payload.userId], payload.imageUrl || '');
+    }
     return res.data?.data ?? res.data;
   },
 
   async deleteRider(id, userId) {
     const targetId = userId || id;
     const res = await apiClient.delete(`/admin/users/${targetId}`);
+    await persistSettingImage('rider_images', [id, userId], '');
     return res.data?.data ?? res.data;
   },
 

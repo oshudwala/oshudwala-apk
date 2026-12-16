@@ -199,6 +199,37 @@ export default function CheckoutScreen() {
     }
   };
 
+  if (!isAuthenticated) {
+    return (
+      <View style={styles.safeArea}>
+        <StatusBar style="dark" />
+        <Header />
+        <View style={[styles.successWrapper, { paddingBottom: Math.max(insets.bottom, 20) + 20 }]}>
+          <View style={styles.successIconCircle}>
+            <ShieldCheck size={48} color={colors.forestPrimary} />
+          </View>
+          <Text style={styles.successTitle}>Sign In Required</Text>
+          <Text style={styles.successSub}>
+            You can browse medicines and add items to your cart as a guest. Sign in to confirm delivery address and place an order.
+          </Text>
+          <TouchableOpacity
+            activeOpacity={0.85}
+            onPress={() => router.push('/(auth)/login')}
+            style={styles.trackBtn}
+          >
+            <Text style={styles.trackBtnText}>Sign In to Continue</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => router.replace('/cart')}
+            style={{ marginTop: 14, padding: 8 }}
+          >
+            <Text style={styles.backBtnText}>Back to Cart</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    );
+  }
+
   if (placedOrder) {
     return (
       <View style={styles.safeArea}>

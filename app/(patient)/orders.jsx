@@ -35,12 +35,15 @@ import {
   ShieldCheck,
   ArrowRight,
   ShoppingBag,
+  Download,
 } from 'lucide-react-native';
 import { Header } from '../../src/components/common/Header';
+import OrderInvoiceModal from '../../src/components/patient/OrderInvoiceModal';
 import colors from '../../src/theme/colors';
 import { orderService } from '../../src/services/api/orderService';
 import useCartStore from '../../src/store/useCartStore';
 import useAuthStore from '../../src/store/useAuthStore';
+import { downloadPatientOrderInvoicePdf } from '../../src/utils/patientOrderInvoice';
 
 const PAST_STATUSES = ['DELIVERED', 'CANCELLED', 'REJECTED'];
 const NON_CANCELLABLE_STATUSES = [
@@ -186,7 +189,7 @@ const buildTimeline = (order) => {
 
 export default function OrdersScreen() {
   const router = useRouter();
-  const { isAuthenticated } = useAuthStore();
+  const { user, isAuthenticated } = useAuthStore();
   const { addItem } = useCartStore();
 
   const [orders, setOrders] = useState([]);
@@ -197,6 +200,7 @@ export default function OrdersScreen() {
 
   const [trackOrder, setTrackOrder] = useState(null);
   const [detailsOrder, setDetailsOrder] = useState(null);
+  const [invoiceOrder, setInvoiceOrder] = useState(null);
   const [cancelTarget, setCancelTarget] = useState(null);
   const [cancelReason, setCancelReason] = useState('');
   const [isCancelling, setIsCancelling] = useState(false);
@@ -455,6 +459,7 @@ export default function OrdersScreen() {
               const st = String(order.status || 'PENDING').toUpperCase();
               const badge = getStatusStyle(st);
               const isPast = PAST_STATUSES.includes(st);
+              const isCompleted = st === 'DELIVERED' || st === 'COMPLETED';
               const canCancel = !NON_CANCELLABLE_STATUSES.includes(st);
               const items = Array.isArray(order.items) ? order.items : [];
               const totalBill =
@@ -660,6 +665,16 @@ export default function OrdersScreen() {
                           >
                             <RotateCcw size={13} color={colors.forestPrimary} />
                             <Text style={styles.reorderBtnText}>Reorder Medicines</Text>
+                          </TouchableOpacity>
+                        )}
+                        {isCompleted && (
+                          <TouchableOpacity
+                            activeOpacity={0.85}
+                            style={styles.invoicePdfBtn}
+                            onPress={() => setInvoiceOrder(order)}
+                          >
+                            <Download size={13} color="#FFFFFF" />
+                            <Text style={styles.invoicePdfBtnText}>Invoice PDF</Text>
                           </TouchableOpacity>
                         )}
                       </View>
@@ -925,10 +940,52 @@ export default function OrdersScreen() {
                   </View>
                 </>
               )}
+
+              {['DELIVERED', 'COMPLETED'].includes(
+                String(detailsOrder?.status || '').toUpperCase()
+              ) && (
+                <View style={styles.detailsInvoiceRow}>
+                  <TouchableOpacity
+                    activeOpacity={0.85}
+                    style={styles.detailsInvoiceViewBtn}
+                    onPress={() => {
+                      const target = detailsOrder;
+                      setDetailsOrder(null);
+                      setInvoiceOrder(target);
+                    }}
+                  >
+                    <FileText size={14} color={colors.forestPrimary} />
+                    <Text style={styles.detailsInvoiceViewTxt}>View Tax Invoice</Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    activeOpacity={0.85}
+                    style={styles.detailsInvoicePdfBtn}
+                    onPress={() =>
+                      downloadPatientOrderInvoicePdf(detailsOrder, user).catch((err) =>
+                        Alert.alert(
+                          'PDF Download Failed',
+                          err?.data?.message || err?.message || 'Unable to download invoice PDF.'
+                        )
+                      )
+                    }
+                  >
+                    <Download size={14} color="#FFFFFF" />
+                    <Text style={styles.detailsInvoicePdfTxt}>Download PDF</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
             </ScrollView>
           </View>
         </View>
       </Modal>
+
+      <OrderInvoiceModal
+        visible={Boolean(invoiceOrder)}
+        order={invoiceOrder}
+        currentUser={user}
+        onClose={() => setInvoiceOrder(null)}
+      />
 
       {/* CANCEL ORDER DIALOG */}
       <Modal
@@ -1533,6 +1590,58 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     fontWeight: '800',
     color: colors.forestPrimary,
+  },
+  invoicePdfBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#064E3B',
+    paddingVertical: 10,
+    borderRadius: 11,
+  },
+  invoicePdfBtnText: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  detailsInvoiceRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 14,
+  },
+  detailsInvoiceViewBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    paddingVertical: 11,
+    borderRadius: 11,
+  },
+  detailsInvoiceViewTxt: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: colors.forestDark,
+  },
+  detailsInvoicePdfBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: colors.forestPrimary,
+    paddingVertical: 11,
+    borderRadius: 11,
+  },
+  detailsInvoicePdfTxt: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: '#FFFFFF',
   },
   modalOverlay: {
     flex: 1,

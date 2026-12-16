@@ -33,6 +33,7 @@ import colors from '../../src/theme/colors';
 import { doctorService } from '../../src/services/api/doctorService';
 import { appointmentService } from '../../src/services/api/appointmentService';
 import useLanguageStore from '../../src/store/useLanguageStore';
+import useAuthStore from '../../src/store/useAuthStore';
 
 const SPECIALTIES = [
   'All',
@@ -50,6 +51,7 @@ export default function AllDoctorsScreen() {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const { t, isBengali } = useLanguageStore();
+  const { isAuthenticated } = useAuthStore();
 
   const [doctors, setDoctors] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -277,44 +279,70 @@ export default function AllDoctorsScreen() {
                   </View>
                 </View>
 
-                <View style={styles.feeBadge}>
-                  <Text style={styles.feeLabel}>Fee</Text>
-                  <Text style={styles.feeValue}>â‚¹{doc.fee || 500}</Text>
-                </View>
+                {doc.hasClinic && Number(doc.fee) > 0 ? (
+                  <View style={styles.feeBadge}>
+                    <Text style={styles.feeLabel}>Fee</Text>
+                    <Text style={styles.feeValue}>₹{doc.fee}</Text>
+                  </View>
+                ) : null}
               </View>
 
               {/* Chamber Address & Next Slot */}
-              <View style={styles.chamberBox}>
-                <View style={styles.chamberRow}>
-                  <Building2 size={13} color={colors.forestPrimary} />
-                  <Text style={styles.chamberName} numberOfLines={1}>
-                    {doc.clinicName || 'Oshud Wala Partner Chamber'}
-                  </Text>
+              {doc.hasClinic && (
+                <View style={styles.chamberBox}>
+                  <View style={styles.chamberRow}>
+                    <Building2 size={13} color={colors.forestPrimary} />
+                    <Text style={styles.chamberName} numberOfLines={1}>
+                      {doc.clinicName}
+                    </Text>
+                  </View>
+                  {!!doc.clinicAddress && (
+                    <View style={styles.chamberRow}>
+                      <MapPin size={13} color={colors.textSecondary} />
+                      <Text style={styles.chamberAddress} numberOfLines={1}>
+                        {doc.clinicAddress}
+                      </Text>
+                    </View>
+                  )}
                 </View>
-                <View style={styles.chamberRow}>
-                  <MapPin size={13} color={colors.textSecondary} />
-                  <Text style={styles.chamberAddress} numberOfLines={1}>
-                    {doc.clinicAddress || 'City Centre'}
-                  </Text>
-                </View>
-              </View>
+              )}
 
               {/* Card Footer Action */}
               <View style={styles.cardFooter}>
                 <View style={styles.slotRow}>
-                  <Clock size={12} color={colors.forestPrimary} />
-                  <Text style={styles.slotText}>
-                    {doc.nextAvailableSlot || 'Today, 5:30 PM'}
-                  </Text>
+                  {doc.isAvailableToday ? (
+                    <>
+                      <Clock size={12} color={colors.forestPrimary} />
+                      <Text style={styles.slotText}>Available Today</Text>
+                    </>
+                  ) : null}
                 </View>
 
                 <TouchableOpacity
                   activeOpacity={0.85}
-                  onPress={() => setBookingDoctor(doc)}
+                  onPress={() => {
+                    if (!isAuthenticated) {
+                      Alert.alert(
+                        'Sign In Required',
+                        'Please sign in to book a doctor appointment.',
+                        [
+                          { text: 'Cancel', style: 'cancel' },
+                          { text: 'Sign In', onPress: () => router.push('/(auth)/login') },
+                        ]
+                      );
+                      return;
+                    }
+                    router.push({
+                      pathname: '/doctors/[id]',
+                      params: { id: doc.id },
+                    });
+                  }}
                   style={styles.bookButton}
                 >
                   <Text style={styles.bookButtonText}>
-                    {t('book_token', 'Book Chamber Token')}
+                    {isAuthenticated
+                      ? t('book_token', 'Book Chamber Token')
+                      : t('sign_in_to_book', 'Sign In to Book')}
                   </Text>
                 </TouchableOpacity>
               </View>

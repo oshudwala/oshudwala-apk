@@ -1,4 +1,52 @@
 import apiClient from './client';
+import APP_CONFIG from '../../constants/config';
+
+const getApiOrigin = () =>
+  String(APP_CONFIG.API_BASE_URL || 'https://api.oshudwala.in/api/v1')
+    .replace(/\/api\/v\d+\/?$/i, '')
+    .replace(/\/+$/, '');
+
+const resolveDoctorImageUrl = (rawUrl) => {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return '';
+  if (/^(https?:\/\/|data:|blob:|file:)/i.test(clean)) return clean;
+  if (clean.startsWith('/')) return `${getApiOrigin()}${clean}`;
+  return clean;
+};
+
+export const isScheduleActiveOnDate = (s, dateIso, dow, wom) => {
+  if (!s || s.isActive === false) return false;
+  if (s.validFrom && String(s.validFrom).slice(0, 10) > dateIso) return false;
+  if (s.validTo && String(s.validTo).slice(0, 10) < dateIso) return false;
+
+  const rec = String(s.recurrenceType || 'WEEKLY').toUpperCase();
+  if (rec === 'DAILY') return true;
+  if (rec === 'SPECIFIC_DATE') {
+    return String(s.specificDate || '').slice(0, 10) === dateIso;
+  }
+  if (rec === 'MONTHLY_WEEK_DAY') {
+    return Number(s.dayOfWeek) === dow && Number(s.weekOfMonth) === wom;
+  }
+  return Number(s.dayOfWeek) === dow;
+};
+
+export const isDoctorAvailableToday = (pharmacies = [], dateOverride = null) => {
+  const list = Array.isArray(pharmacies) ? pharmacies.filter((p) => p && p.isActive !== false) : [];
+  if (list.length === 0) return false;
+
+  const todayIso =
+    dateOverride || new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const [yy, mm, dd] = todayIso.split('-').map(Number);
+  const utcObj = new Date(Date.UTC(yy, mm - 1, dd));
+  const dow = utcObj.getUTCDay();
+  const wom = Math.ceil(dd / 7);
+
+  return list.some(
+    (pd) =>
+      Array.isArray(pd?.schedules) &&
+      pd.schedules.some((s) => isScheduleActiveOnDate(s, todayIso, dow, wom))
+  );
+};
 
 export const extractSpecializationNames = (d) => {
   if (!d) return ['General Physician'];
@@ -18,29 +66,38 @@ const normalizeDoctor = (d) => {
   const specs = extractSpecializationNames(d);
   const spec = specs[0] || 'General Physician';
 
-  const firstPharmacyLink = Array.isArray(d.pharmacies) ? d.pharmacies[0] : null;
-  const clinic =
-    d.clinicName ||
-    firstPharmacyLink?.pharmacy?.name ||
-    'Partner Chamber';
+  const activePharmacies = Array.isArray(d.pharmacies)
+    ? d.pharmacies.filter((p) => p && p.isActive !== false)
+    : [];
+  const hasClinic = activePharmacies.length > 0;
+  const firstPharmacyLink = activePharmacies[0] || null;
+  const clinic = hasClinic
+    ? d.clinicName || firstPharmacyLink?.pharmacy?.name || 'Partner Chamber'
+    : '';
 
-  const clinicAddr =
-    d.clinicAddress ||
-    (firstPharmacyLink?.pharmacy
-      ? [
-          firstPharmacyLink.pharmacy.line1 || firstPharmacyLink.pharmacy.landmark || '',
-          firstPharmacyLink.pharmacy.city || '',
-        ]
-          .filter(Boolean)
-          .join(', ')
-      : '') ||
-    '';
+  const clinicAddr = hasClinic
+    ? d.clinicAddress ||
+      (firstPharmacyLink?.pharmacy
+        ? [
+            firstPharmacyLink.pharmacy.line1 || firstPharmacyLink.pharmacy.landmark || '',
+            firstPharmacyLink.pharmacy.city || '',
+          ]
+            .filter(Boolean)
+            .join(', ')
+        : '') ||
+      ''
+    : '';
 
   const feePaise = firstPharmacyLink?.consultationFeePaise;
-  const resolvedFee =
-    d.fee ??
-    d.consultationFee ??
-    (feePaise !== undefined && feePaise !== null ? Math.round(Number(feePaise) / 100) : 0);
+  const rawNumericFee =
+    d.fee !== undefined && d.fee !== null && d.fee !== ''
+      ? Number(d.fee)
+      : d.consultationFee !== undefined && d.consultationFee !== null && d.consultationFee !== ''
+      ? Number(d.consultationFee)
+      : feePaise !== undefined && feePaise !== null
+      ? Math.round(Number(feePaise) / 100)
+      : null;
+  const resolvedFee = hasClinic && Number.isFinite(rawNumericFee) && rawNumericFee > 0 ? rawNumericFee : null;
 
   const schedules = Array.isArray(firstPharmacyLink?.schedules)
     ? firstPharmacyLink.schedules.filter((s) => s?.isActive !== false)
@@ -62,10 +119,17 @@ const normalizeDoctor = (d) => {
     ? `${fmtMin(Math.min(...schedules.map((s) => Number(s.startMinute)).filter(Number.isFinite)))} - ${fmtMin(Math.max(...schedules.map((s) => Number(s.endMinute)).filter(Number.isFinite)))}`
     : '';
 
+  const resolvedPhoto = resolveDoctorImageUrl(
+    d.imageUrl || d.photoUrl || d.avatarUrl || d.avatar || d.image || d.user?.imageUrl || d.user?.avatarUrl || ''
+  );
+  const availableToday = hasClinic && isDoctorAvailableToday(activePharmacies);
+
   return {
     id: d.id,
     pharmacyDoctorId: d.pharmacyDoctorId || firstPharmacyLink?.id || null,
-    pharmacies: Array.isArray(d.pharmacies) ? d.pharmacies : [],
+    pharmacies: activePharmacies,
+    hasClinic,
+    isAvailableToday: availableToday,
     name: d.name || d.fullName || 'Specialist Doctor',
     fullName: d.fullName || d.name || 'Specialist Doctor',
     degree: d.qualifications || d.degree || 'MBBS',
@@ -84,11 +148,12 @@ const normalizeDoctor = (d) => {
     reviewsCount: d.reviewsCount || (d.reviewCount ? `${d.reviewCount}` : ''),
     fee: resolvedFee,
     consultationFee: resolvedFee,
-    avatar: d.avatar || d.imageUrl || d.photoUrl || '',
-    image: d.image || d.imageUrl || d.photoUrl || '',
+    avatar: resolvedPhoto,
+    image: resolvedPhoto,
+    imageUrl: resolvedPhoto,
     clinicName: clinic,
     clinicAddress: clinicAddr,
-    availability: d.availability || d.nextAvailable || (schedules.length > 0 ? 'Available' : ''),
+    availability: availableToday ? 'Available Today' : '',
     availableDays: Array.isArray(d.availableDays)
       ? d.availableDays
       : derivedDays,
@@ -102,28 +167,59 @@ const normalizeDoctor = (d) => {
 
 export const doctorService = {
   /**
-   * Fetch featured doctors for Home carousel and Featured Doctors directory
-   * GET /api/v1/featured/doctors (Public)
+   * Fetch featured doctors matching WebApp (`GET /doctors` includes hydrated images & fees,
+   * merged cleanly with `/featured/doctors` ordering).
    */
   async getFeaturedDoctors() {
     try {
-      const response = await apiClient.get('/featured/doctors');
-      const data = response.data?.data || response.data || [];
-      if (Array.isArray(data) && data.length > 0) {
-        return data
-          .map(normalizeDoctor)
-          .sort((a, b) => a.featuredOrder - b.featuredOrder);
-      }
-    } catch {}
+      const [allRes, featuredRes] = await Promise.all([
+        apiClient.get('/doctors').catch(() => null),
+        apiClient.get('/featured/doctors').catch(() => null),
+      ]);
 
-    try {
-      const response = await apiClient.get('/doctors');
-      const data = response.data?.data || response.data || [];
-      const list = Array.isArray(data?.doctors) ? data.doctors : Array.isArray(data) ? data : [];
-      return list
-        .filter((d) => Boolean(d.isFeatured))
+      const rawAll = allRes?.data?.data || allRes?.data || [];
+      const allDocsList = Array.isArray(rawAll?.doctors)
+        ? rawAll.doctors
+        : Array.isArray(rawAll)
+        ? rawAll
+        : [];
+      const allMap = new Map(allDocsList.map((d) => [d.id, d]));
+
+      const rawFeatured = featuredRes?.data?.data || featuredRes?.data || [];
+      const featDocsList = Array.isArray(rawFeatured) ? rawFeatured : [];
+
+      const mergedById = new Map();
+
+      // Add featured doctors from full /doctors payload (contains imageUrl & fees)
+      allDocsList
+        .filter((d) => Boolean(d?.isFeatured))
+        .forEach((d) => {
+          mergedById.set(d.id, d);
+        });
+
+      // Union/enrich with /featured/doctors in case any extra featured records exist
+      featDocsList.forEach((fd) => {
+        if (!fd?.id) return;
+        const hydrated = allMap.get(fd.id);
+        mergedById.set(
+          fd.id,
+          hydrated
+            ? {
+                ...fd,
+                ...hydrated,
+                isFeatured: Boolean(fd.isFeatured ?? hydrated.isFeatured),
+                featuredOrder: fd.featuredOrder ?? hydrated.featuredOrder,
+              }
+            : fd
+        );
+      });
+
+      const merged = Array.from(mergedById.values())
         .map(normalizeDoctor)
+        .filter(Boolean)
         .sort((a, b) => a.featuredOrder - b.featuredOrder);
+
+      return merged;
     } catch {
       return [];
     }
@@ -155,6 +251,47 @@ export const doctorService = {
       return data ? normalizeDoctor(data) : null;
     } catch {
       return null;
+    }
+  },
+
+  /**
+   * Fetch recurring schedules & leave/modified exceptions for a doctor's chamber
+   * GET /api/v1/schedules/pharmacy-doctor/:pharmacyDoctorId
+   */
+  async getDoctorSchedules(pharmacyDoctorId) {
+    if (!pharmacyDoctorId) return { schedules: [], exceptions: [] };
+    try {
+      const response = await apiClient.get(`/schedules/pharmacy-doctor/${pharmacyDoctorId}`);
+      const raw = response.data?.data ?? response.data ?? {};
+      if (Array.isArray(raw)) {
+        return { schedules: raw, exceptions: [] };
+      }
+      return {
+        schedules: Array.isArray(raw.schedules)
+          ? raw.schedules
+          : Array.isArray(raw.items)
+          ? raw.items
+          : [],
+        exceptions: Array.isArray(raw.exceptions) ? raw.exceptions : [],
+      };
+    } catch {
+      return { schedules: [], exceptions: [] };
+    }
+  },
+
+  /**
+   * Fetch generated / open backend booking slots for a chamber on a date
+   * GET /api/v1/schedules/slots/:pharmacyDoctorId?date=YYYY-MM-DD
+   */
+  async getDoctorSlots(pharmacyDoctorId, params = {}) {
+    if (!pharmacyDoctorId) return [];
+    try {
+      const response = await apiClient.get(`/schedules/slots/${pharmacyDoctorId}`, { params });
+      const raw = response.data?.data ?? response.data ?? [];
+      if (Array.isArray(raw)) return raw;
+      return Array.isArray(raw?.slots) ? raw.slots : [];
+    } catch {
+      return [];
     }
   },
 };

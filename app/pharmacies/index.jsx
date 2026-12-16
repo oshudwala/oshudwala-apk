@@ -34,6 +34,7 @@ import colors from '../../src/theme/colors';
 import { pharmacyService } from '../../src/services/api/pharmacyService';
 import useLanguageStore from '../../src/store/useLanguageStore';
 import TopCropImage from '../../src/components/common/TopCropImage';
+import { openClinicCall, openClinicMap } from '../../src/utils/clinicActions';
 
 const FACILITY_TYPES = ['All', 'PharmacyHub', 'With Clinic', 'Pharmacies'];
 
@@ -282,15 +283,6 @@ export default function AllPharmaciesScreen() {
                       )}
                     </View>
 
-                    {!!(item.address || item.area || item.city) && (
-                      <View style={styles.addressRow}>
-                        <MapPin size={12} color={colors.forestPrimary} />
-                        <Text style={styles.addressText} numberOfLines={1}>
-                          {item.address || [item.area, item.city].filter(Boolean).join(', ')}
-                        </Text>
-                      </View>
-                    )}
-
                     <View style={styles.metaRow}>
                       {item.rating ? (
                         <View style={styles.ratingBadge}>
@@ -311,6 +303,26 @@ export default function AllPharmaciesScreen() {
                   </View>
                 </View>
 
+                {/* Direct Call & Map Buttons */}
+                <View style={styles.contactButtonsRow}>
+                  <TouchableOpacity
+                    activeOpacity={0.85}
+                    onPress={() => openClinicCall(item)}
+                    style={[styles.contactActionBtn, styles.contactCallBtn]}
+                  >
+                    <Phone size={12} color={colors.forestPrimary} />
+                    <Text style={styles.contactCallTxt}>{t('call', 'Call')}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    activeOpacity={0.85}
+                    onPress={() => openClinicMap(item)}
+                    style={[styles.contactActionBtn, styles.contactMapBtn]}
+                  >
+                    <MapPin size={12} color="#0369A1" />
+                    <Text style={styles.contactMapTxt}>{t('map', 'Map')}</Text>
+                  </TouchableOpacity>
+                </View>
+
                 {/* Footer Actions */}
                 <View style={styles.cardFooter}>
                   <View style={styles.timingCol}>
@@ -320,19 +332,10 @@ export default function AllPharmaciesScreen() {
                         <Text style={styles.timingText}>{item.timing}</Text>
                       </View>
                     )}
-                    <Text style={styles.deliveryBadgeText}>âœ“ {t('delivery_available', 'Delivery Available')}</Text>
+                    <Text style={styles.deliveryBadgeText}>✓ {t('delivery_available', 'Delivery Available')}</Text>
                   </View>
 
                   <View style={styles.footerBtnsGroup}>
-                    {item.phone && (
-                      <TouchableOpacity
-                        activeOpacity={0.7}
-                        onPress={() => handleCall(item.phone)}
-                        style={styles.callIconBtn}
-                      >
-                        <Phone size={13} color={colors.forestPrimary} />
-                      </TouchableOpacity>
-                    )}
 
                     {item.hasMedicineService !== false && (
                       <TouchableOpacity
@@ -601,6 +604,40 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '700',
     color: colors.forestPrimary,
+  },
+  contactButtonsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 10,
+  },
+  contactActionBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingVertical: 7,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  contactCallBtn: {
+    backgroundColor: '#ECFDF5',
+    borderColor: '#A7F3D0',
+  },
+  contactCallTxt: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: colors.forestDark,
+  },
+  contactMapBtn: {
+    backgroundColor: '#F0F9FF',
+    borderColor: '#BAE6FD',
+  },
+  contactMapTxt: {
+    fontSize: 11.5,
+    fontWeight: '800',
+    color: '#0369A1',
   },
   cardFooter: {
     flexDirection: 'row',

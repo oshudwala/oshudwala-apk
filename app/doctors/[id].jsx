@@ -23,45 +23,19 @@ import {
   Building2,
   UserCheck,
   AlertCircle,
+  Ticket,
+  Radio,
+  Users,
+  LogIn,
 } from 'lucide-react-native';
 import colors from '../../src/theme/colors';
 import Header from '../../src/components/common/Header';
 import TopCropImage from '../../src/components/common/TopCropImage';
+import BookingSuccessModal from '../../src/components/patient/BookingSuccessModal';
 import { doctorService } from '../../src/services/api/doctorService';
 import { appointmentService } from '../../src/services/api/appointmentService';
 import useAuthStore from '../../src/store/useAuthStore';
-
-const formatMinTo12h = (mins) => {
-  const n = Number(mins);
-  if (!Number.isFinite(n)) return '';
-  const h24 = Math.floor(n / 60) % 24;
-  const m = n % 60;
-  const p = h24 >= 12 ? 'PM' : 'AM';
-  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
-  return `${String(h12).padStart(2, '0')}:${String(m).padStart(2, '0')} ${p}`;
-};
-
-const buildNextDays = (count = 7) => {
-  const days = [];
-  const base = new Date();
-  for (let i = 0; i < count; i++) {
-    const d = new Date(base);
-    d.setDate(base.getDate() + i);
-    const iso = d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
-    days.push({
-      iso,
-      dayOfWeek: d.getDay(),
-      label:
-        i === 0
-          ? 'Today'
-          : i === 1
-          ? 'Tomorrow'
-          : d.toLocaleDateString('en-IN', { weekday: 'short' }),
-      dateNum: d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }),
-    });
-  }
-  return days;
-};
+import useDoctorBookingSlots, { formatMinTo12h, isSlotOpen } from '../../src/hooks/useDoctorBookingSlots';
 
 export default function DoctorProfileScreen() {
   const { id } = useLocalSearchParams();
@@ -72,16 +46,16 @@ export default function DoctorProfileScreen() {
   const [doctor, setDoctor] = useState(null);
   const [loading, setLoading] = useState(true);
   const [selectedChamberIdx, setSelectedChamberIdx] = useState(0);
-  const [selectedDateIso, setSelectedDateIso] = useState(() => buildNextDays(1)[0].iso);
-  const [selectedSchedule, setSelectedSchedule] = useState(null);
+  const [selectedDateIso, setSelectedDateIso] = useState(() =>
+    new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+  );
   const [patientName, setPatientName] = useState('');
   const [patientPhone, setPatientPhone] = useState('');
   const [reason, setReason] = useState('');
   const [isBooking, setIsBooking] = useState(false);
   const [bookingSuccess, setBookingSuccess] = useState(false);
   const [bookedToken, setBookedToken] = useState(null);
-
-  const upcomingDays = useMemo(() => buildNextDays(7), []);
+  const [bookingConfirmed, setBookingConfirmed] = useState(null);
 
   useEffect(() => {
     if (user) {
@@ -107,14 +81,22 @@ export default function DoctorProfileScreen() {
 
   const chambers = Array.isArray(doctor?.pharmacies) ? doctor.pharmacies : [];
   const activeChamber = chambers[selectedChamberIdx] || null;
-  const chamberSchedules = useMemo(() => {
-    if (!activeChamber?.schedules) return [];
-    const chosenDay = upcomingDays.find((d) => d.iso === selectedDateIso);
-    const active = activeChamber.schedules.filter((s) => s?.isActive !== false);
-    if (!chosenDay) return active;
-    const matched = active.filter((s) => Number(s.dayOfWeek) === chosenDay.dayOfWeek);
-    return matched.length > 0 ? matched : active;
-  }, [activeChamber, selectedDateIso, upcomingDays]);
+
+  const {
+    upcomingDays,
+    daySessions,
+    selectedSession,
+    handleSelectSession,
+    slots,
+    visibleTimeSlots,
+    selectedSlot,
+    setSelectedSlot,
+    loadingSlots,
+    waitingCount,
+    nextSerialNumber,
+    currentServingToken,
+    refreshSlotsAndQueue,
+  } = useDoctorBookingSlots(activeChamber, selectedDateIso, setSelectedDateIso);
 
   const activeFee =
     activeChamber?.consultationFeePaise != null
@@ -123,7 +105,7 @@ export default function DoctorProfileScreen() {
 
   const handleBook = async () => {
     if (!isAuthenticated) {
-      Alert.alert('Sign In Required', 'Please sign in to book a chamber token.', [
+      Alert.alert('Sign In Required', 'Please sign in to book a doctor appointment.', [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Sign In', onPress: () => router.push('/(auth)/login') },
       ]);
@@ -134,6 +116,17 @@ export default function DoctorProfileScreen() {
       Alert.alert('Chamber Notice', 'No active clinic schedule is linked for this doctor yet.');
       return;
     }
+    if (!selectedDateIso) {
+      Alert.alert('Select Date', 'Please choose an appointment date.');
+      return;
+    }
+    if (!selectedSlot) {
+      Alert.alert(
+        'No Open Slot',
+        'Queue or booking slots are closed for this date. Please pick another date or time slot.'
+      );
+      return;
+    }
     if (!patientName.trim()) {
       Alert.alert('Required', 'Please enter patient full name.');
       return;
@@ -141,25 +134,42 @@ export default function DoctorProfileScreen() {
 
     setIsBooking(true);
     try {
-      const sched = selectedSchedule || chamberSchedules[0] || null;
-      const slotLabel = sched
-        ? `${formatMinTo12h(sched.startMinute)} - ${formatMinTo12h(sched.endMinute)}`
-        : doctor?.nextAvailableSlot || undefined;
+      const slotLabel =
+        selectedSession?.label ||
+        `${formatMinTo12h(selectedSlot.startMinute)} - ${formatMinTo12h(selectedSlot.endMinute)}`;
 
       const apt = await appointmentService.bookAppointment({
         pharmacyDoctorId: pdId,
         date: selectedDateIso,
-        slotId: sched?.id,
+        slotId: selectedSlot.id,
         slotTime: slotLabel,
-        startMinute: sched?.startMinute,
-        endMinute: sched?.endMinute,
+        startMinute: selectedSlot.startMinute,
+        endMinute: selectedSlot.endMinute,
         patientName: patientName.trim(),
         patientPhone: patientPhone.trim() || undefined,
-        reason: reason.trim() || undefined,
+        reason: `${selectedSession ? `[${selectedSession.label}] ` : ''}${reason.trim()}`.trim() || undefined,
       });
 
-      setBookedToken(apt?.tokenNumber || apt?.serialNumber || 'Confirmed');
+      const assignedToken = apt?.tokenNumber || apt?.serialNumber || nextSerialNumber;
+      const ph = activeChamber?.pharmacy || {};
+      const chamberAddr = [ph.line1, ph.landmark, ph.city, ph.state].filter(Boolean).join(', ');
+      setBookedToken(assignedToken);
       setBookingSuccess(true);
+      setBookingConfirmed({
+        id: apt?.id || `APT-${Date.now().toString().slice(-6)}`,
+        tokenNumber: `#${assignedToken}`,
+        estimatedWait: waitingCount > 0 ? `~${waitingCount * 10} mins` : 'Next in line',
+        doctorName: doctor.name || doctor.fullName || 'Specialist Doctor',
+        doctorSpecialization: doctor.specialization || 'Chamber Specialist',
+        clinicName: ph.name || doctor.clinicName || 'Partner Health Chamber',
+        clinicAddress: chamberAddr || doctor.clinicAddress || '',
+        date: selectedDateIso,
+        slotTime: slotLabel,
+        patientName: patientName.trim(),
+        patientPhone: patientPhone.trim(),
+        fee: activeFee > 0 ? `₹${activeFee}` : 'At Clinic',
+      });
+      refreshSlotsAndQueue(false);
     } catch (e) {
       Alert.alert(
         'Booking Error',
@@ -250,149 +260,263 @@ export default function DoctorProfileScreen() {
           </View>
         </View>
 
-        {/* Chamber Selector & Address */}
+        {/* Step 1: Select Visiting Chamber (matches WebApp BookAppointmentPage) */}
         <View style={styles.infoCard}>
-          <Text style={styles.cardHeading}>Select Consultation Chamber</Text>
-          {chambers.length > 0 ? (
-            <View style={{ gap: 8 }}>
+          <View style={styles.sectionHeaderRow}>
+            <Text style={[styles.cardHeading, { marginBottom: 0 }]}>
+              1. Select Visiting Chamber
+            </Text>
+            {chambers.length > 1 && (
+              <View style={styles.liveBadge}>
+                <Text style={styles.liveBadgeTxt}>{chambers.length} Locations</Text>
+              </View>
+            )}
+          </View>
+
+          {chambers.length === 0 ? (
+            <Text style={[styles.clinicAddress, { marginTop: 10, fontStyle: 'italic' }]}>
+              No active chambers currently registered for this doctor.
+            </Text>
+          ) : (
+            <View style={{ gap: 10, marginTop: 10 }}>
               {chambers.map((ch, idx) => {
                 const selected = idx === selectedChamberIdx;
                 const ph = ch.pharmacy || {};
-                const addr = [ph.line1, ph.city, ph.state].filter(Boolean).join(', ');
+                const addr = [ph.line1, ph.landmark, ph.city, ph.state].filter(Boolean).join(', ');
+                const feeNum =
+                  ch.consultationFeePaise != null
+                    ? Math.round(Number(ch.consultationFeePaise) / 100)
+                    : null;
                 return (
                   <TouchableOpacity
                     key={ch.id || idx}
+                    activeOpacity={0.85}
+                    onPress={() => setSelectedChamberIdx(idx)}
                     style={[styles.chamberTile, selected && styles.chamberTileActive]}
-                    onPress={() => {
-                      setSelectedChamberIdx(idx);
-                      setSelectedSchedule(null);
-                    }}
                   >
-                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
                         <Building2 size={14} color={colors.forestPrimary} />
                         <Text style={styles.clinicName} numberOfLines={1}>
-                          {ph.name || 'Medical Chamber'}
+                          {ph.name || 'Partner Health Chamber'}
                         </Text>
                       </View>
-                      {ch.consultationFeePaise != null && (
-                        <Text style={styles.chamberFeeText}>
-                          ₹{Math.round(Number(ch.consultationFeePaise) / 100)}
-                        </Text>
+                      {feeNum != null && feeNum > 0 && (
+                        <Text style={styles.chamberFeeText}>₹{feeNum}</Text>
                       )}
                     </View>
-                    {!!addr && <Text style={styles.clinicAddress}>{addr}</Text>}
+                    {!!addr && (
+                      <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 5, marginTop: 3 }}>
+                        <MapPin size={12} color={colors.forestPrimary} style={{ marginTop: 2 }} />
+                        <Text style={[styles.clinicAddress, { flex: 1 }]}>{addr}</Text>
+                      </View>
+                    )}
+                    {!!ph.phone && (
+                      <Text style={[styles.clinicAddress, { marginTop: 2 }]}>
+                        Phone: {ph.phone}
+                      </Text>
+                    )}
                   </TouchableOpacity>
                 );
               })}
             </View>
-          ) : (
-            <View style={styles.clinicRow}>
-              <MapPin size={18} color={colors.forestPrimary} style={{ marginTop: 2 }} />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.clinicName}>{doctor.clinicName}</Text>
-                {!!doctor.clinicAddress && (
-                  <Text style={styles.clinicAddress}>{doctor.clinicAddress}</Text>
+          )}
+        </View>
+
+        {chambers.length > 0 && (
+          <>
+            {/* Step 2: Select Appointment Date (14-Day Live Schedule Calendar) */}
+            <View style={styles.infoCard}>
+              <View style={styles.sectionHeaderRow}>
+                <Text style={[styles.cardHeading, { marginBottom: 0 }]}>2. Select Appointment Date</Text>
+                <Text style={styles.scheduleSyncNote}>Live schedule</Text>
+              </View>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={{ marginTop: 10 }}
+              >
+                {upcomingDays.map((day) => {
+                  const active = selectedDateIso === day.iso;
+                  return (
+                    <TouchableOpacity
+                      key={day.iso}
+                      disabled={!day.isAvailable}
+                      style={[
+                        styles.dayPill,
+                        active && styles.dayPillActive,
+                        !day.isAvailable && styles.dayPillDisabled,
+                      ]}
+                      onPress={() => {
+                        setSelectedDateIso(day.iso);
+                      }}
+                    >
+                      <Text style={[styles.dayPillTop, active && { color: '#FFFFFF' }]}>
+                        {day.label}
+                      </Text>
+                      <Text style={[styles.dayPillDate, active && { color: '#FFFFFF' }]}>
+                        {day.dateNum}
+                      </Text>
+                      {!day.isAvailable && (
+                        <Text style={styles.dayOffTag}>Off</Text>
+                      )}
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            </View>
+
+            {/* Step 3: Select Consultation Session, Time Slot & Live Queue Status */}
+            <View style={styles.infoCard}>
+              <View style={styles.sectionHeaderRow}>
+                <Text style={[styles.cardHeading, { marginBottom: 0 }]}>
+                  3. Slot, Timing & Live Queue
+                </Text>
+                {loadingSlots ? (
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                    <ActivityIndicator size="small" color={colors.forestPrimary} />
+                    <Text style={styles.scheduleSyncNote}>Syncing...</Text>
+                  </View>
+                ) : (
+                  <View style={styles.liveBadge}>
+                    <Radio size={11} color="#047857" />
+                    <Text style={styles.liveBadgeTxt}>Live Sync</Text>
+                  </View>
                 )}
               </View>
-            </View>
-          )}
-        </View>
 
-        {/* Visit Date & Session Selection */}
-        <View style={styles.infoCard}>
-          <Text style={styles.cardHeading}>Choose Date & Chamber Session</Text>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            style={{ marginBottom: 12 }}
-          >
-            {upcomingDays.map((day) => {
-              const active = selectedDateIso === day.iso;
-              return (
-                <TouchableOpacity
-                  key={day.iso}
-                  style={[styles.dayPill, active && styles.dayPillActive]}
-                  onPress={() => {
-                    setSelectedDateIso(day.iso);
-                    setSelectedSchedule(null);
-                  }}
-                >
-                  <Text style={[styles.dayPillTop, active && { color: '#FFFFFF' }]}>
-                    {day.label}
+              {loadingSlots ? (
+                <View style={{ paddingVertical: 18, alignItems: 'center' }}>
+                  <ActivityIndicator size="small" color={colors.forestPrimary} />
+                  <Text style={[styles.scheduleSyncNote, { marginTop: 6 }]}>
+                    Fetching doctor consultation timings & available tokens...
                   </Text>
-                  <Text style={[styles.dayPillDate, active && { color: '#FFFFFF' }]}>
-                    {day.dateNum}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
-
-          {chamberSchedules.length > 0 ? (
-            <View style={styles.daysRow}>
-              {chamberSchedules.map((s, idx) => {
-                const active = selectedSchedule?.id === s.id || (!selectedSchedule && idx === 0);
-                return (
-                  <TouchableOpacity
-                    key={s.id || idx}
-                    style={[styles.slotChip, active && styles.slotChipActive]}
-                    onPress={() => setSelectedSchedule(s)}
-                  >
-                    <Text style={[styles.slotChipTxt, active && { color: '#FFFFFF' }]}>
-                      {formatMinTo12h(s.startMinute)} - {formatMinTo12h(s.endMinute)}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-          ) : (
-            <>
-              {!!doctor.availableTime && (
-                <View style={styles.scheduleRow}>
-                  <Clock size={16} color={colors.forestPrimary} />
-                  <Text style={styles.scheduleText}>{doctor.availableTime}</Text>
                 </View>
-              )}
-              {availableDays.length > 0 && (
-                <View style={styles.daysRow}>
-                  {availableDays.map((day, idx) => (
-                    <View key={idx} style={styles.dayChip}>
-                      <Text style={styles.dayText}>{day}</Text>
+              ) : (
+                <>
+                  {daySessions.length > 0 && (
+                    <View style={{ marginTop: 10 }}>
+                      <Text style={styles.subFieldLabel}>Consultation Sessions ({selectedDateIso})</Text>
+                      <View style={styles.daysRow}>
+                        {daySessions.map((sess, idx) => {
+                          const active = selectedSession?.id === sess.id;
+                          return (
+                            <TouchableOpacity
+                              key={sess.id || idx}
+                              style={[styles.slotChip, active && styles.slotChipActive]}
+                              onPress={() => handleSelectSession(sess)}
+                            >
+                              <Text style={[styles.slotChipTxt, active && { color: '#FFFFFF' }]}>
+                                Slot {idx + 1}: {sess.label}
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
                     </View>
-                  ))}
-                </View>
-              )}
-            </>
-          )}
-        </View>
+                  )}
 
-        {/* Patient Info for Token */}
-        <View style={styles.infoCard}>
-          <Text style={styles.cardHeading}>Patient Information</Text>
-          <TextInput
-            style={styles.input}
-            value={patientName}
-            onChangeText={setPatientName}
-            placeholder="Patient Full Name *"
-            placeholderTextColor={colors.textMuted}
-          />
-          <TextInput
-            style={styles.input}
-            value={patientPhone}
-            onChangeText={setPatientPhone}
-            placeholder="Mobile Number"
-            keyboardType="phone-pad"
-            placeholderTextColor={colors.textMuted}
-          />
-          <TextInput
-            style={[styles.input, { marginBottom: 0 }]}
-            value={reason}
-            onChangeText={setReason}
-            placeholder="Reason / Symptoms (optional)"
-            placeholderTextColor={colors.textMuted}
-          />
-        </View>
+                  {visibleTimeSlots.length > 0 && (
+                    <View style={{ marginTop: 12 }}>
+                      <Text style={styles.subFieldLabel}>Available Time Windows</Text>
+                      <View style={styles.daysRow}>
+                        {visibleTimeSlots.map((slot, idx) => {
+                          const open = isSlotOpen(slot);
+                          const active = selectedSlot?.id === slot.id;
+                          const label =
+                            slot.startTimeFormatted && slot.endTimeFormatted
+                              ? `${slot.startTimeFormatted} - ${slot.endTimeFormatted}`
+                              : `${formatMinTo12h(slot.startMinute)} - ${formatMinTo12h(slot.endMinute)}`;
+                          const rem =
+                            slot.availableCapacity != null
+                              ? slot.availableCapacity
+                              : Math.max(0, Number(slot.capacity || 0) - Number(slot.bookedCount || 0));
+                          return (
+                            <TouchableOpacity
+                              key={slot.id || idx}
+                              disabled={!open}
+                              style={[
+                                styles.timeWindowPill,
+                                active && styles.slotChipActive,
+                                !open && { opacity: 0.45, backgroundColor: '#F1F5F9' },
+                              ]}
+                              onPress={() => setSelectedSlot(slot)}
+                            >
+                              <Clock size={12} color={active ? '#FFFFFF' : colors.forestPrimary} />
+                              <Text style={[styles.slotChipTxt, active && { color: '#FFFFFF' }]}>
+                                {label}
+                              </Text>
+                              <Text style={[styles.capTag, active && { color: '#D1FAE5' }]}>
+                                {open ? `(${rem} left)` : '(Full)'}
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                    </View>
+                  )}
+
+                  {!selectedSlot ? (
+                    <View style={styles.closedQueueCard}>
+                      <Ticket size={24} color="#64748B" />
+                      <Text style={styles.closedQueueTitle}>No open slots on {selectedDateIso}</Text>
+                      <Text style={styles.closedQueueSub}>
+                        Select another date above to view open consultation timings for this chamber.
+                      </Text>
+                    </View>
+                  ) : (
+                    <View style={styles.liveQueueRow}>
+                      <View style={styles.queueStatMain}>
+                        <Text style={styles.queueStatMainLabel}>YOUR SERIAL</Text>
+                        <Text style={styles.queueStatMainVal}>#{nextSerialNumber}</Text>
+                      </View>
+                      <View style={styles.queueStatLight}>
+                        <Text style={styles.queueStatLightLabel}>NOW SERVING</Text>
+                        <Text style={styles.queueStatLightVal}>
+                          {currentServingToken ? `#${currentServingToken}` : '—'}
+                        </Text>
+                      </View>
+                      <View style={styles.queueStatLight}>
+                        <Text style={styles.queueStatLightLabel}>IN QUEUE</Text>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4 }}>
+                          <Users size={13} color={colors.forestPrimary} />
+                          <Text style={styles.queueStatLightVal}>{waitingCount}</Text>
+                        </View>
+                      </View>
+                    </View>
+                  )}
+                </>
+              )}
+            </View>
+
+            {/* Patient Info for Token */}
+            <View style={styles.infoCard}>
+              <Text style={styles.cardHeading}>4. Patient Information</Text>
+              <TextInput
+                style={styles.input}
+                value={patientName}
+                onChangeText={setPatientName}
+                placeholder="Patient Full Name *"
+                placeholderTextColor={colors.textMuted}
+              />
+              <TextInput
+                style={styles.input}
+                value={patientPhone}
+                onChangeText={setPatientPhone}
+                placeholder="Mobile Number"
+                keyboardType="phone-pad"
+                placeholderTextColor={colors.textMuted}
+              />
+              <TextInput
+                style={[styles.input, { marginBottom: 0 }]}
+                value={reason}
+                onChangeText={setReason}
+                placeholder="Reason / Symptoms (optional)"
+                placeholderTextColor={colors.textMuted}
+              />
+            </View>
+          </>
+        )}
 
         {!!doctor.about && (
           <View style={styles.infoCard}>
@@ -405,11 +529,19 @@ export default function DoctorProfileScreen() {
       {/* Bottom Booking Action */}
       <View style={[styles.bottomBar, { paddingBottom: Math.max(insets.bottom, 16) }]}>
         <View>
-          <Text style={styles.feeLabel}>Consultation Fee</Text>
-          <Text style={styles.feeVal}>{activeFee > 0 ? `₹${activeFee}` : 'At Clinic'}</Text>
+          {chambers.length > 0 && activeFee > 0 ? (
+            <>
+              <Text style={styles.feeLabel}>Consultation Fee</Text>
+              <Text style={styles.feeVal}>₹{activeFee}</Text>
+            </>
+          ) : null}
         </View>
 
-        {bookingSuccess ? (
+        {chambers.length === 0 ? (
+          <View style={[styles.bookActionBtn, { backgroundColor: '#94A3B8' }]}>
+            <Text style={styles.bookActionText}>No Chamber Assigned</Text>
+          </View>
+        ) : bookingSuccess ? (
           <TouchableOpacity
             onPress={() => router.replace('/(patient)/appointments?tab=My%20Appointments')}
             style={styles.bookedBtn}
@@ -419,11 +551,19 @@ export default function DoctorProfileScreen() {
               Token #{bookedToken} (Track Queue)
             </Text>
           </TouchableOpacity>
+        ) : !isAuthenticated ? (
+          <TouchableOpacity
+            onPress={() => router.push('/(auth)/login')}
+            style={styles.bookActionBtn}
+          >
+            <LogIn size={16} color="#FFFFFF" />
+            <Text style={styles.bookActionText}>Sign In to Book</Text>
+          </TouchableOpacity>
         ) : (
           <TouchableOpacity
             onPress={handleBook}
-            disabled={isBooking}
-            style={[styles.bookActionBtn, isBooking && { opacity: 0.65 }]}
+            disabled={isBooking || !selectedSlot}
+            style={[styles.bookActionBtn, (isBooking || !selectedSlot) && { opacity: 0.55 }]}
           >
             {isBooking ? (
               <ActivityIndicator size="small" color="#FFFFFF" />
@@ -436,6 +576,16 @@ export default function DoctorProfileScreen() {
           </TouchableOpacity>
         )}
       </View>
+
+      <BookingSuccessModal
+        visible={Boolean(bookingConfirmed)}
+        booking={bookingConfirmed}
+        onClose={() => setBookingConfirmed(null)}
+        onViewAppointments={() => {
+          setBookingConfirmed(null);
+          router.replace('/(patient)/appointments?tab=My%20Appointments');
+        }}
+      />
     </View>
   );
 }
@@ -685,6 +835,163 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     color: colors.forestPrimary,
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  scheduleSyncNote: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: colors.textSecondary,
+  },
+  liveBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 99,
+  },
+  liveBadgeTxt: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#047857',
+  },
+  subFieldLabel: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: colors.textSecondary,
+    marginBottom: 8,
+  },
+  dayPillDisabled: {
+    opacity: 0.42,
+    backgroundColor: '#F1F5F9',
+  },
+  dayOffTag: {
+    fontSize: 9,
+    fontWeight: '800',
+    color: '#DC2626',
+    marginTop: 2,
+  },
+  timeWindowPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: colors.surfaceWarm,
+    borderWidth: 1,
+    borderColor: colors.borderSubtle,
+  },
+  capTag: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: colors.textSecondary,
+  },
+  closedQueueCard: {
+    marginTop: 12,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 14,
+    padding: 16,
+    alignItems: 'center',
+    gap: 4,
+  },
+  closedQueueTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: colors.forestDark,
+    marginTop: 2,
+  },
+  closedQueueSub: {
+    fontSize: 11.5,
+    color: colors.textSecondary,
+    textAlign: 'center',
+  },
+  liveQueueRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 14,
+  },
+  queueStatMain: {
+    flex: 1,
+    backgroundColor: colors.forestPrimary,
+    borderRadius: 12,
+    padding: 10,
+    alignItems: 'center',
+  },
+  queueStatMainLabel: {
+    fontSize: 9.5,
+    fontWeight: '800',
+    color: '#A7F3D0',
+  },
+  queueStatMainVal: {
+    fontSize: 18,
+    fontWeight: '900',
+    color: '#FFFFFF',
+    marginTop: 2,
+  },
+  queueStatLight: {
+    flex: 1,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    borderRadius: 12,
+    padding: 10,
+    alignItems: 'center',
+  },
+  queueStatLightLabel: {
+    fontSize: 9.5,
+    fontWeight: '800',
+    color: colors.forestPrimary,
+  },
+  queueStatLightVal: {
+    fontSize: 16,
+    fontWeight: '900',
+    color: colors.forestDark,
+    marginTop: 2,
+  },
+  chamberContactRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 8,
+  },
+  miniContactBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  miniCallBtn: {
+    backgroundColor: '#FFFFFF',
+    borderColor: '#A7F3D0',
+  },
+  miniCallTxt: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: colors.forestDark,
+  },
+  miniMapBtn: {
+    backgroundColor: '#F0F9FF',
+    borderColor: '#BAE6FD',
+  },
+  miniMapTxt: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#0369A1',
   },
   input: {
     backgroundColor: colors.surfaceWarm,

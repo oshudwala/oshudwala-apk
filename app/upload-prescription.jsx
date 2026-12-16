@@ -473,6 +473,42 @@ export default function UploadPrescriptionScreen() {
   const displayPharmacyName =
     activePharmacyObj?.name || preselectedPharmacyName || 'Primary Pharmacy';
 
+  if (!isAuthenticated) {
+    return (
+      <View style={styles.safeArea}>
+        <StatusBar style="dark" backgroundColor="#FFFFFF" />
+        <Header />
+        <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24, gap: 12 }}>
+          <View style={styles.sourceIconCircle}>
+            <ShieldCheck size={24} color={colors.forestPrimary} />
+          </View>
+          <Text style={styles.heading}>Sign In Required</Text>
+          <Text style={[styles.subheading, { textAlign: 'center', maxWidth: 320 }]}>
+            Guests can browse medicines and add OTC items to cart. Please sign in to upload prescriptions and place medicine orders.
+          </Text>
+          <TouchableOpacity
+            activeOpacity={0.85}
+            onPress={() => router.push('/(auth)/login')}
+            style={{
+              backgroundColor: colors.forestPrimary,
+              paddingHorizontal: 22,
+              paddingVertical: 13,
+              borderRadius: 14,
+              marginTop: 6,
+            }}
+          >
+            <Text style={{ color: '#FFFFFF', fontSize: 13.5, fontWeight: '800' }}>
+              Sign In to Order Medicines
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={() => router.back()} style={{ padding: 8 }}>
+            <Text style={styles.backButtonText}>Go Back</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    );
+  }
+
   return (
     <View style={styles.safeArea}>
       <StatusBar style="dark" backgroundColor="#FFFFFF" />

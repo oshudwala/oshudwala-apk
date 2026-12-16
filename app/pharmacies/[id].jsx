@@ -34,6 +34,7 @@ import { pharmacyService } from '../../src/services/api/pharmacyService';
 import { productService } from '../../src/services/api/productService';
 import { extractSpecializationNames } from '../../src/services/api/doctorService';
 import useCartStore from '../../src/store/useCartStore';
+import { openClinicCall, openClinicMap } from '../../src/utils/clinicActions';
 
 export default function PharmacyDetailsScreen() {
   const { id } = useLocalSearchParams();
@@ -152,13 +153,6 @@ export default function PharmacyDetailsScreen() {
               )}
             </View>
 
-            {!!pharmacy.address && (
-              <View style={styles.metaRow}>
-                <MapPin size={13} color={colors.textSecondary} />
-                <Text style={styles.metaText}>{pharmacy.address}</Text>
-              </View>
-            )}
-
             {!!pharmacy.operatingHours && (
               <View style={styles.metaRow}>
                 <Clock size={13} color={colors.textSecondary} />
@@ -166,15 +160,25 @@ export default function PharmacyDetailsScreen() {
               </View>
             )}
 
-            {!!pharmacy.phone && (
+            <View style={styles.contactBtnRow}>
               <TouchableOpacity
-                onPress={() => Linking.openURL(`tel:${pharmacy.phone}`)}
-                style={styles.phoneChip}
+                activeOpacity={0.85}
+                onPress={() => openClinicCall(pharmacy)}
+                style={[styles.contactBtn, styles.callChipBtn]}
               >
-                <Phone size={12} color={colors.forestPrimary} />
-                <Text style={styles.phoneChipText}>{pharmacy.phone}</Text>
+                <Phone size={13} color={colors.forestPrimary} />
+                <Text style={styles.callChipTxt}>Call</Text>
               </TouchableOpacity>
-            )}
+
+              <TouchableOpacity
+                activeOpacity={0.85}
+                onPress={() => openClinicMap(pharmacy)}
+                style={[styles.contactBtn, styles.mapChipBtn]}
+              >
+                <MapPin size={13} color="#0369A1" />
+                <Text style={styles.mapChipTxt}>Map</Text>
+              </TouchableOpacity>
+            </View>
 
             {!!pharmacy.licenseNumber && (
               <View style={styles.licenseBadge}>
@@ -430,6 +434,40 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
     color: colors.forestPrimary,
+  },
+  contactBtnRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 10,
+  },
+  contactBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 9,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  callChipBtn: {
+    backgroundColor: '#ECFDF5',
+    borderColor: '#A7F3D0',
+  },
+  callChipTxt: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: colors.forestDark,
+  },
+  mapChipBtn: {
+    backgroundColor: '#F0F9FF',
+    borderColor: '#BAE6FD',
+  },
+  mapChipTxt: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#0369A1',
   },
   licenseBadge: {
     flexDirection: 'row',
